@@ -78,6 +78,16 @@ The current supported baseline is the July 2026 unified product:
 - The state store has the threads role, required core columns, and rollout paths coherent with the sessions root.
 - The app-server catalog is a distinct role and can never be selected as thread state.
 
+A schema-only, read-only observation of the current catalog grounds the filename-independent app-server role. Discovery requires all five ordinary tables with these core affinities:
+
+- `local_app_server_feature_enablement`: `feature_name` TEXT, `enabled` INTEGER, and `updated_at` INTEGER;
+- `local_thread_catalog`: `host_id` TEXT, `thread_id` TEXT, `source_kind` TEXT, and `observation_sequence` INTEGER;
+- `local_thread_catalog_hosts`: `host_id` TEXT and `host_kind` TEXT;
+- `local_thread_catalog_metadata`: `id` INTEGER and `catalog_revision` INTEGER;
+- `local_thread_catalog_sync_state`: `host_id` TEXT, `watermark_updated_at` REAL, `initial_build_complete` INTEGER, and `observation_sequence` INTEGER.
+
+A partial signature or an incompatible affinity remains unknown and blocks assumed state authority.
+
 Migration v40 is the observed baseline, not an exact permanent pin. A higher migration is eligible only when the database role, required tables and column types, and bounded coherence checks still match. Additive columns do not block maintenance. A lower migration, missing or changed required fields, multiple compatible top-level candidates, or inconsistent rollout roots makes the contract report-only. Each feature additionally declares the columns and files it needs; an unsupported feature is skipped explicitly without weakening the overall contract.
 
 Discovery may inventory top-level SQLite/DB candidates and one nested sqlite directory, but it must:
@@ -97,6 +107,8 @@ Mutation is blocked when process enumeration finds any executable that is:
 - an app-server executable associated with those installations.
 
 Unrelated processes that merely contain “codex” or “ChatGPT” in arguments don't match. If process enumeration fails or lacks permission, the tool blocks mutation. Wait-for-exit may run only after a successful probe identifies blockers; a probe error stops the operation.
+
+The writer fingerprint includes canonical executable identities and every discovered CLI or bundle alias basename. An unresolved process row fails closed only when its complete basename equals one of those names. After backup, each independently mutating phase requires fresh store, runtime, and process evidence. One failed refresh permanently disables every later live-state and recovery-artifact write in that run.
 
 This intentionally favors a clear operator rule: close ChatGPT/Codex before maintenance.
 
@@ -416,3 +428,5 @@ No more user decisions are needed. These bounded evidence gates remain open; an 
 - [Codex CLI reference](https://developers.openai.com/codex/cli/reference)
 - [Codex configuration reference](https://developers.openai.com/codex/config-reference)
 - [OpenAI Codex releases](https://github.com/openai/codex/releases)
+- [OpenAI Codex log migrations](https://github.com/openai/codex/tree/main/codex-rs/state/logs_migrations)
+- [OpenAI Codex log runtime](https://github.com/openai/codex/blob/main/codex-rs/state/src/runtime/logs.rs)

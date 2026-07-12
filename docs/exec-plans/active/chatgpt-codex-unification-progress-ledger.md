@@ -5,7 +5,7 @@ Progress report for orchestrate-loop execution of [the modernization plan](2026-
 Branch:
 
 - `feature/chatgpt-codex-maintenance-modernization`, created from `archive-malformed-local-tasks`
-- Last updated: `2026-07-12T04:09:23Z`
+- Last updated: `2026-07-12T11:39:17Z`
 
 ## Autonomy boundaries
 
@@ -15,6 +15,7 @@ Branch:
 - An evidence gate that remains inconclusive follows the plan's hard-cutover rule and removes the feature atomically.
 - Every work unit must pass independent verification, iterative review, iterative refactor analysis, and a commit gate before the next unit starts.
 - No destructive Git commands or history rewrites are allowed.
+- Every delegated implementation or review brief must require `/Users/mp/.codex/RTK.md` before shell use because RepoPrompt child sessions do not inherit that global instruction reliably.
 
 ## Execution order
 
@@ -29,7 +30,7 @@ Branch:
 | ID | Item | Status | Review gate | Refactor gate | Commits |
 | --- | --- | --- | --- | --- | --- |
 | WI-01 | Canonical baseline reconciliation | COMPLETE | PASSED (`t1-556908`) | PASSED (`t1-453907`) | `6a0e0db` |
-| WI-02 | Contract and unified runtime discovery | PENDING (next) | PENDING | PENDING | |
+| WI-02 | Contract and unified runtime discovery | COMPLETE | PASSED (`review-wi-02-4AFE15`) | PASSED (`wi-02-refactor-gate-524921`) | `fe39451` |
 | WI-03 | Feature migration and evidence gates | PENDING | PENDING | PENDING | |
 | WI-04 | Recovery and verification harness | PENDING | PENDING | PENDING | |
 | WI-05 | Documentation, CI, and deployment parity | PENDING | PENDING | PENDING | |
@@ -53,12 +54,12 @@ Branch:
 - **Done when:** Read-only discovery classifies current, legacy, app-server, and unknown stores; additive migrations require compatible signatures; process uncertainty blocks mutation; degraded report mode remains useful.
 - **Key files:** `scripts/keep_codex_fast.py`, focused tests under `tests/`, plan and ledger.
 - **Dependencies:** WI-01.
-- **Implementation:** Pending.
-- **Verification:** Pending.
-- **Review gate:** Pending.
-- **Refactor gate:** Pending.
-- **Commits:** Pending.
-- **Issues and action items:** None recorded.
+- **Implementation:** Harness agents `/root/wi02a_patch` and `/root/wi02a_integrate` implemented capability-based state discovery and routed backup, authorization, restore, and reporting through the selected contract. RepoPrompt session `07911EB7-42B3-4A4E-A955-EF3A70FBB585` implemented bounded bundle, CLI, and process discovery. Harness agent `/root/wi02b_integrate` integrated official log-role discovery, exact log-family rotation, privacy-safe output, and fresh mutation gates. The contract accepts additive state migrations from the v40 baseline. It classifies the five-table app-server signature without filenames, while official additive log v2 has a separate signature. Nested stores remain inventory and can't authorize mutation. State and log authority bind to canonical path plus device/inode. Runtime identity retains canonical executable paths and every bundle or merged CLI alias; incomplete discovery or unresolved exact writer names fail closed without broad keyword matching. Eight independently mutating phases re-discover store, runtime, and process evidence through a one-way downgrade that also stops later backup-root artifacts. Restore generators use Python-safe path literals. Review-fix agents `/root/wi02_reviewfix_impl` and `/root/wi02_reviewfix_audit` closed authority, gating, rollback, parser, and recovery counterexamples. RepoPrompt session `252A85AF-DE77-4B20-B0ED-9A7AD639B964` closed the unresolved symlink-alias finding, including canonical-path merging. RepoPrompt session `17E8D8CD-8F16-4123-846E-355FDC7684F0` completed the approved affinity-mechanics refactor.
+- **Verification:** All six entry points pass: `contract_test.py`, `contract_run_test.py`, `runtime_discovery_test.py`, `log_contract_test.py`, `runtime_run_test.py`, and `smoke_test.py`. Seven-file no-bytecode compilation, CI skill-structure validation, the CI safety scan, whitespace and final-newline checks for tracked and new files, and `git diff --check` pass. Fixtures prove v40/v41 support, ordinary SQLx migration enforcement, ambiguity and unknown-peer zero-write, nested legacy isolation, rollout containment, five-table app-server classification, official log v2 affinities, exact WAL/SHM family identity and rollback, runtime/process drift latching, backup-only artifact gating, interruption exit 130, hostile restore paths, canonical and alias process matching, alias-only fingerprint drift, and default redaction. Tests inject runtime/process/version evidence and hard-fail live subprocess paths. A schema-only immutable read of the current app-server catalog established the five-table signature without reading record data. The post-refactor 62,150-character smoke/report output is byte-for-byte identical to the stored pre-refactor baseline; the independent auditor also confirmed byte-identical contract and log reports.
+- **Review gate:** PASSED in RepoPrompt chat `review-wi-02-4AFE15` after three iterative passes. The first pass found unknown top-level peers authorizing stale state, one process probe covering multiple mutation phases, and unsafe raw-string restore paths. The second pass closed those findings and found unresolved CLI symlink aliases. The fix retains bundle and CLI aliases across canonical-path merging and fingerprints alias drift. The third pass reported no remaining P1, P2, or P3 findings. Independent read-only agents reproduced each pre-fix counterexample and re-audited the stable tree clean.
+- **Refactor gate:** PASSED in separate RepoPrompt chat `wi-02-refactor-gate-524921`. The chat selected one material low-risk refactor: `_affinity_gaps` now centralizes only required-column affinity comparison while callers retain all role, status, issue, capability, alternative-field, and fail-closed policy. The same chat re-reviewed the helper and reported no remaining material pre-commit refactor opportunity.
+- **Commits:** `fe39451aa1c0567133d9251872f5a62721df2839`: `feat: discover unified Codex runtime state`.
+- **Issues and action items:** No accepted WI-02 gap remains. RepoPrompt sessions `F61C2582-7208-4741-A650-3DDDF640FF4A`, `828BA13D-6A31-43DA-AB2C-C854101B277B`, and `70CD97C8-B53D-43E4-975F-E84F7C0FA93A` stopped before edits. Harness agents provided the documented fallback while RepoPrompt remained authoritative for review and refactor. Refactor session `17E8D8CD-8F16-4123-846E-355FDC7684F0` had two failed transient-file creation calls and left no artifact. Its initial read-only status/list command also omitted RTK and used a compound shell command. The orchestrator corrected the session before further shell use, and every later command used one RTK-prefixed invocation. WI-03 owns retained-feature migration and evidence-gate decisions. The installed copy remains untouched until WI-05 deployment parity.
 
 ## WI-03: Feature migration and evidence gates
 
@@ -101,4 +102,4 @@ Branch:
 
 ## Current position
 
-WI-01 is complete and committed. WI-02 is next and has not started.
+WI-01 and WI-02 are complete and committed. WI-03 is next: migrate retained features through the supported contract and close the remaining evidence gates. The installed copy remains untouched.
