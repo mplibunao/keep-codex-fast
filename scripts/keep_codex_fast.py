@@ -166,6 +166,40 @@ def codex_processes_running() -> list[str]:
         return []
 
 
+def command_version(command: list[str]) -> str | None:
+    try:
+        return subprocess.check_output(command, text=True, stderr=subprocess.STDOUT, timeout=5).strip()
+    except Exception:
+        return None
+
+
+def report_cli_versions(details: bool) -> None:
+    candidates: list[tuple[str, Path | str]] = []
+    global_codex = shutil.which("codex")
+    if global_codex:
+        candidates.append(("global", global_codex))
+    env_codex = os.environ.get("CODEX_CLI_PATH")
+    if env_codex:
+        candidates.append(("env", Path(env_codex).expanduser()))
+    if platform.system() == "Darwin":
+        candidates.append(("desktop_bundle", Path("/Applications/Codex.app/Contents/Resources/codex")))
+
+    seen: set[str] = set()
+    for label, executable in candidates:
+        path = str(executable)
+        if path in seen or not Path(path).exists():
+            continue
+        seen.add(path)
+        version = command_version([path, "--version"])
+        if not version:
+            report(f"codex_cli_version_{label} unavailable")
+            continue
+        if details:
+            report(f"codex_cli_version_{label} {version} path={path}")
+        else:
+            report(f"codex_cli_version_{label} {version}")
+
+
 def wait_for_codex_exit() -> None:
     while codex_processes_running():
         time.sleep(2)
@@ -256,7 +290,29 @@ def has_threads_columns(conn: sqlite3.Connection, required: set[str]) -> bool:
 
 
 def active_unarchived_expr(columns: set[str]) -> str:
-    return "COALESCE(archived,0)=0" if "archived" in columns else "archived_at is null"
+    # Either archive marker means archived, so a thread is active only when every marker the
+    # schema actually has agrees it is unarchived. When both columns exist, a mismatch (an
+    # archived flag with no timestamp, or a timestamp with archived=0) is inconsistent or
+    # partially migrated state and is excluded from all reporting and maintenance rather than
+    # implicitly normalized. With neither marker the archive state is unknowable, so the
+    # predicate fails closed instead of assuming active or emitting a query that cannot run.
+    # The result is parenthesized so it stays correct when embedded in a larger WHERE clause.
+    clauses: list[str] = []
+    if "archived" in columns:
+        clauses.append("COALESCE(archived,0)=0")
+    if "archived_at" in columns:
+        clauses.append("archived_at is null")
+    if not clauses:
+        return "(1=0)"
+    return "(" + " and ".join(clauses) + ")"
+
+
+def thread_preview_column(columns: set[str]) -> str | None:
+    if "preview" in columns:
+        return "preview"
+    if "first_user_message" in columns:
+        return "first_user_message"
+    return None
 
 
 def bounded_text(value: str, limit: int) -> str:
@@ -291,19 +347,19 @@ def report_thread_metadata_bloat(
         report("thread_metadata_bloat skipped_missing_threads_columns")
         return
     archived_expr = active_unarchived_expr(columns)
-    preview_col = "first_user_message" if "first_user_message" in columns else None
+    preview_col = thread_preview_column(columns)
     if preview_col:
         row = conn.execute(
             f"""
             select
               count(*),
               coalesce(sum(length(title)), 0),
-              coalesce(sum(length(first_user_message)), 0),
+              coalesce(sum(length({preview_col})), 0),
               coalesce(max(length(title)), 0),
-              coalesce(max(length(first_user_message)), 0),
+              coalesce(max(length({preview_col})), 0),
               sum(case when length(title) > ? then 1 else 0 end),
-              sum(case when length(first_user_message) > ? then 1 else 0 end),
-              sum(case when length(first_user_message) > 10000 then 1 else 0 end)
+              sum(case when length({preview_col}) > ? then 1 else 0 end),
+              sum(case when length({preview_col}) > 10000 then 1 else 0 end)
             from threads
             where {archived_expr}
             """,
@@ -334,15 +390,17 @@ def report_thread_metadata_bloat(
         ).fetchone()
         active_rows, title_chars, max_title, title_over_limit = row
         preview_chars = max_preview = preview_over_limit = preview_over_10k = 0
+        preview_col = "none"
 
     report(f"thread_active_rows {active_rows}")
     report(f"thread_title_chars {title_chars}")
-    report(f"thread_first_user_message_chars {preview_chars}")
+    report(f"thread_preview_source {preview_col}")
+    report(f"thread_preview_chars {preview_chars}")
     report(f"thread_max_title_chars {max_title}")
-    report(f"thread_max_first_user_message_chars {max_preview}")
+    report(f"thread_max_preview_chars {max_preview}")
     report(f"thread_titles_over_limit {title_over_limit or 0}")
-    report(f"thread_first_user_message_over_limit {preview_over_limit or 0}")
-    report(f"thread_first_user_message_over_10k {preview_over_10k or 0}")
+    report(f"thread_preview_over_limit {preview_over_limit or 0}")
+    report(f"thread_preview_over_10k {preview_over_10k or 0}")
 
 
 def repair_thread_metadata_bloat(
@@ -360,9 +418,10 @@ def repair_thread_metadata_bloat(
         report("thread_metadata_repair skipped_missing_threads_columns")
         return
     columns = table_columns(conn, "threads")
-    has_preview = "first_user_message" in columns
+    preview_col = thread_preview_column(columns)
+    has_preview = preview_col is not None
     archived_expr = active_unarchived_expr(columns)
-    select_preview = "first_user_message" if has_preview else "''"
+    select_preview = preview_col if preview_col else "''"
     rows = conn.execute(
         f"""
         select id, title, {select_preview}
@@ -370,7 +429,7 @@ def repair_thread_metadata_bloat(
         where {archived_expr}
           and (
             length(title) > ?
-            {"or length(first_user_message) > ?" if has_preview else ""}
+            {f"or length({preview_col}) > ?" if has_preview else ""}
           )
         """,
         (title_limit, preview_limit) if has_preview else (title_limit,),
@@ -419,8 +478,9 @@ def repair_thread_metadata_bloat(
                 "thread_id": item.thread_id,
                 "old_title": item.old_title,
                 "new_title": item.new_title,
-                "old_first_user_message": item.old_preview,
-                "new_first_user_message": item.new_preview,
+                "preview_column": preview_col,
+                "old_preview": item.old_preview,
+                "new_preview": item.new_preview,
             }
             handle.write(json.dumps(record, ensure_ascii=False) + "\n")
 
@@ -428,7 +488,7 @@ def repair_thread_metadata_bloat(
     for item in repairs:
         if has_preview:
             cur.execute(
-                "update threads set title=?, first_user_message=? where id=?",
+                f"update threads set title=?, {preview_col}=? where id=?",
                 (item.new_title, item.new_preview, item.thread_id),
             )
         else:
@@ -450,26 +510,54 @@ def write_thread_metadata_restore_script(manifest: Path, state_db: Path, backup_
 import sqlite3
 from pathlib import Path
 
+# preview and first_user_message can hold different text, so a manifest that recorded
+# one preview column must never be redirected to another. Restoration only ever writes
+# the exact column named by the manifest; an absent or unrecognized column fails closed
+# so a preview value can never overwrite unrelated first_user_message metadata.
+KNOWN_PREVIEW_COLUMNS = {{"preview", "first_user_message"}}
 manifest = Path(r"{manifest}")
 db = Path(r"{state_db}")
 conn = sqlite3.connect(db)
 conn.execute("pragma busy_timeout=10000")
 cols = {{row[1] for row in conn.execute('pragma table_info("threads")').fetchall()}}
-has_preview = "first_user_message" in cols
-for line in manifest.read_text(encoding="utf-8").splitlines():
-    rec = json.loads(line)
-    if has_preview:
+try:
+    for line in manifest.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        rec = json.loads(line)
+        thread_id = rec["thread_id"]
+        old_title = rec["old_title"]
+        if "preview_column" in rec:
+            preview_col = rec["preview_column"]
+            old_preview = rec.get("old_preview", "")
+        elif "old_first_user_message" in rec:
+            # Legacy manifests predate the recorded preview column; their preview was
+            # always first_user_message and is only restorable where that column exists.
+            preview_col = "first_user_message"
+            old_preview = rec["old_first_user_message"]
+        else:
+            preview_col = None
+            old_preview = None
+        if preview_col is None:
+            conn.execute(
+                "update threads set title=? where id=?",
+                (old_title, thread_id),
+            )
+            continue
+        if preview_col not in KNOWN_PREVIEW_COLUMNS or preview_col not in cols:
+            raise SystemExit(
+                "restore aborted: manifest preview column "
+                + repr(preview_col)
+                + " is absent or unsupported in the target threads schema; "
+                + "refusing to write preview data into a different column"
+            )
         conn.execute(
-            "update threads set title=?, first_user_message=? where id=?",
-            (rec["old_title"], rec["old_first_user_message"], rec["thread_id"]),
+            "update threads set title=?, " + preview_col + "=? where id=?",
+            (old_title, old_preview, thread_id),
         )
-    else:
-        conn.execute(
-            "update threads set title=? where id=?",
-            (rec["old_title"], rec["thread_id"]),
-        )
-conn.commit()
-conn.close()
+    conn.commit()
+finally:
+    conn.close()
 ''',
         encoding="utf-8",
     )
@@ -515,12 +603,16 @@ def active_session_candidates(
     codex_home: Path,
     archive_older_than_days: int,
 ) -> list[SessionCandidate]:
+    columns = table_columns(conn, "threads")
+    if not {"id", "title", "rollout_path", "updated_at"}.issubset(columns):
+        return []
+    archived_expr = active_unarchived_expr(columns)
     sessions_root = codex_home / "sessions"
     sessions_root_canonical = canonical_path(sessions_root)
     cutoff = int((datetime.now() - timedelta(days=archive_older_than_days)).timestamp())
     pinned = load_pinned(codex_home)
     rows = conn.execute(
-        "select id, title, rollout_path, updated_at from threads where archived_at is null"
+        f"select id, title, rollout_path, updated_at from threads where {archived_expr}"
     ).fetchall()
     candidates: list[SessionCandidate] = []
     for thread_id, title, rollout_path, updated_at in rows:
@@ -917,6 +1009,8 @@ def run(args: argparse.Namespace) -> int:
     effective_backup = bool(effective_apply or args.backup_only)
     requested_mode = "apply" if args.apply else "backup-only" if args.backup_only else "report"
     effective_mode = "apply" if effective_apply else "backup-only" if effective_backup else "report"
+    metadata_repair_only = bool(getattr(args, "metadata_repair_only", False))
+    maintenance_apply = bool(effective_apply and not metadata_repair_only)
     if args.details:
         report(f"codex_home {codex_home}")
         if effective_backup:
@@ -931,6 +1025,7 @@ def run(args: argparse.Namespace) -> int:
         report("mode_safety backup_only=true archives=false state_writes=false")
     else:
         report("mode_safety backup_first=true archive_only=true permanent_delete=false")
+    report_cli_versions(args.details)
     if args.apply and running:
         report("apply_skipped_codex_running")
         for index, proc in enumerate(running, start=1):
@@ -946,7 +1041,7 @@ def run(args: argparse.Namespace) -> int:
     if state_db.exists():
         conn = sqlite_connect(state_db, readonly=not effective_apply)
         conn.execute("pragma busy_timeout=10000")
-        normalize_sqlite_paths(conn, effective_apply)
+        normalize_sqlite_paths(conn, maintenance_apply)
         report_thread_metadata_bloat(
             conn,
             title_limit=args.thread_title_limit,
@@ -968,13 +1063,13 @@ def run(args: argparse.Namespace) -> int:
             codex_home,
             backup_root,
             stamp,
-            effective_apply and getattr(args, "archive_malformed_local_tasks", False),
+            maintenance_apply and getattr(args, "archive_malformed_local_tasks", False),
             args.details,
         )
-        if effective_apply and malformed_candidates and not getattr(args, "archive_malformed_local_tasks", False):
+        if maintenance_apply and malformed_candidates and not getattr(args, "archive_malformed_local_tasks", False):
             report("malformed_local_task_archive skipped_flag_required")
         candidates = active_session_candidates(conn, codex_home, args.archive_older_than_days)
-        archive_sessions(conn, candidates, codex_home, backup_root, stamp, effective_apply, args.details)
+        archive_sessions(conn, candidates, codex_home, backup_root, stamp, maintenance_apply, args.details)
         if effective_apply:
             conn.commit()
             try:
@@ -989,9 +1084,9 @@ def run(args: argparse.Namespace) -> int:
     else:
         report("state_db_missing")
 
-    prune_config(codex_home, backup_root, effective_apply, effective_backup)
-    move_stale_worktrees(codex_home, backup_root, args.worktree_older_than_days, stamp, effective_apply)
-    rotate_logs(codex_home, args.rotate_logs_above_mb, stamp, effective_apply)
+    prune_config(codex_home, backup_root, maintenance_apply, effective_backup and not metadata_repair_only)
+    move_stale_worktrees(codex_home, backup_root, args.worktree_older_than_days, stamp, maintenance_apply)
+    rotate_logs(codex_home, args.rotate_logs_above_mb, stamp, maintenance_apply)
     verify_sizes(codex_home)
     top_node_processes(args.details)
     report("done")
@@ -1037,6 +1132,15 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help="With --apply, trim oversized thread title/preview metadata. Default --apply only reports candidates.",
     )
     parser.add_argument(
+        "--metadata-repair-only",
+        action="store_true",
+        help=(
+            "With --apply --repair-thread-metadata-bloat, repair only thread title/preview metadata. "
+            "Skip session archives, worktree moves, log rotation, config pruning, path normalization, "
+            "and malformed local-task archiving."
+        ),
+    )
+    parser.add_argument(
         "--archive-malformed-local-tasks",
         action="store_true",
         help=(
@@ -1047,6 +1151,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if args.apply and args.backup_only:
         parser.error("--apply and --backup-only cannot be used together")
+    if args.metadata_repair_only and not args.apply:
+        parser.error("--metadata-repair-only requires --apply")
+    if args.metadata_repair_only and not args.repair_thread_metadata_bloat:
+        parser.error("--metadata-repair-only requires --repair-thread-metadata-bloat")
+    if args.metadata_repair_only and args.archive_malformed_local_tasks:
+        parser.error("--metadata-repair-only cannot be combined with --archive-malformed-local-tasks")
     if args.thread_title_limit < 20:
         parser.error("--thread-title-limit must be at least 20")
     if args.thread_preview_limit < args.thread_title_limit:

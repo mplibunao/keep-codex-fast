@@ -28,12 +28,14 @@ Primary principle: preserve continuity before applying changes. For active repo 
 
 ## Mental Model
 
-There are three modes:
+The supported workflows are:
 
 - Inspect: report-only, no writes.
 - Maintain: normal `--apply`; backs up, archives old sessions, moves stale worktrees, rotates logs, prunes dead config, and normalizes paths. It does not trim thread title/preview metadata.
 - Optional repair: `--apply --repair-thread-metadata-bloat`; shortens oversized SQLite display title/preview metadata after backup. The rollout transcript stays intact.
+- Isolated metadata repair: `python scripts/keep_codex_fast.py --apply --repair-thread-metadata-bloat --metadata-repair-only`; repairs oversized thread titles and the schema-selected preview column after the normal backup, then writes the metadata repair manifest and restore script. It does not archive sessions or malformed tasks, normalize paths, prune config, move worktrees, or rotate logs.
 - Optional malformed-task archive: `--apply --archive-malformed-local-tasks`; archives active no-user-event local task sessions with suspicious workspace roots such as `/` or OS temp folders after backup.
+- Desktop routing triage: when new Desktop chats stay on thinking, classify the log pattern before applying maintenance. Live routing failures aren't cleanup targets.
 
 ## Default Workflow
 
@@ -48,7 +50,7 @@ python scripts/keep_codex_fast.py
    - active session size
    - archived session size
    - largest active sessions
-   - thread metadata bloat: active title/preview character totals, max title/preview lengths, and over-limit counts
+   - thread metadata bloat: active title/preview character totals, the SQLite preview source column, and length/limit counts
    - malformed local task candidates: no-user-event active local tasks with suspicious workspace roots
    - stale worktree candidates
    - log size
@@ -87,7 +89,7 @@ If the user wants automation and the Codex app automation tool is available, cre
 - Moves stale worktrees to `~/.codex/archived_worktrees/`.
 - Rotates `logs_2.sqlite*` into `~/.codex/archived_logs/` only when above the threshold.
 - Reports heavy Node processes without killing them.
-- Reports pathological active thread titles and `first_user_message` previews. It only repairs them when the user explicitly opts in with `--repair-thread-metadata-bloat`.
+- Reports pathological active thread titles and preview metadata. It prefers `threads.preview` when present and falls back to `threads.first_user_message` on older schemas. It only repairs metadata when the user explicitly opts in with `--repair-thread-metadata-bloat`.
 - Reports malformed active local task sessions with `has_user_event=0` and suspicious `cwd` values. It only archives them when the user explicitly opts in with `--archive-malformed-local-tasks`.
 
 Report mode does none of those mutations. It only prints counts and pseudonymous candidates. Use `--details` when raw IDs, titles, or paths are needed for diagnosis.
@@ -105,7 +107,7 @@ Report mode does none of those mutations. It only prints counts and pseudonymous
 
 ## Thread Metadata Bloat
 
-Codex Desktop can become slow when `threads.title` or `threads.first_user_message` stores a full prompt/history-sized value instead of a display title or preview. This affects the thread list/navigation path before the UI renders anything.
+Codex Desktop can become slow when `threads.title` or the schema-selected preview column stores a full prompt/history-sized value instead of a display title or preview. This affects the thread list/navigation path before the UI renders anything.
 
 The script reports active thread count, total title/preview characters, maximum title/preview length, active titles over the configured title limit, and active previews over the configured preview limit and over 10k characters.
 
@@ -115,7 +117,7 @@ Normal apply mode reports metadata-bloat candidates but does not repair them. If
 python scripts/keep_codex_fast.py --apply --repair-thread-metadata-bloat
 ```
 
-That bounds active `threads.title` and `threads.first_user_message` values. Defaults are 120 characters for titles and 240 characters for previews. It also appends repaired titles to `session_index.jsonl`, matching current upstream name-update storage, so reconciliation/name lookup does not immediately prefer the old full-message fallback.
+That bounds active `threads.title` and the schema-selected preview column (`threads.preview`, or `threads.first_user_message` on legacy schemas). Defaults are 120 characters for titles and 240 characters for previews. It also appends repaired titles to `session_index.jsonl`, matching current upstream name-update storage, so reconciliation/name lookup does not immediately prefer the old full-message fallback.
 
 The targeted repair manifest stores the old full title/preview values so the change can be reversed. Treat `thread-metadata-repairs.jsonl`, `restore-thread-metadata.py`, and the whole backup folder as private local artifacts.
 
@@ -132,6 +134,22 @@ python scripts/keep_codex_fast.py --apply --archive-malformed-local-tasks
 ```
 
 That moves matching rollout JSONL files into `~/.codex/archived_sessions/`, marks those rows archived in SQLite, and writes a restore manifest/script. The predicate requires `has_user_event=0`, an active/unarchived thread, a suspicious `cwd`, and a rollout file under `~/.codex/sessions`.
+
+## Desktop Routing Failures
+
+When fresh Codex Desktop chats stay on thinking, inspect recent Desktop logs before applying cleanup. If the logs show this sequence, treat it as a live Desktop/app-server routing failure:
+
+- `thread/start` succeeds and `Conversation created` logs one conversation ID.
+- `turn/start` succeeds for that same visible conversation ID.
+- `IAB_LIFECYCLE reassigned browser use route` moves from the visible conversation to a `client-new-thread:*` route.
+- `Received turn/started for unknown conversation` appears for different conversation IDs that don't exist in `state_5.sqlite`.
+- The visible row has a normal working directory (`cwd`), while the unknown IDs are absent from `threads`.
+
+For this pattern, don't archive active chats, repair title/preview metadata, or treat `/` or temp working directories as the remedy. Verify `PRAGMA integrity_check`, check for archive-flag mismatches, and confirm whether any active malformed local task rows exist. If those checks are clean, restore any ineffective config/profile experiments and report the issue as an upstream Desktop routing regression with the exact log evidence.
+
+Before deeper isolation, compare the global `codex --version` against the Codex CLI version embedded in the current ChatGPT/Codex Desktop app. If the global CLI is behind the Desktop build, update `@openai/codex` first and retest Desktop. A stale global CLI can reproduce the same unknown-conversation routing pattern even when the local SQLite state and Desktop profile are healthy.
+
+Useful reversible isolation checks are: restart Desktop, reboot, reset Electron app-support state by moving it to a timestamped backup, and test with a minimal `~/.codex/config.toml`. If the unknown-conversation pattern survives those checks, local maintenance is no longer the right layer.
 
 ## Handoff Doc + Reactivation Prompt
 
