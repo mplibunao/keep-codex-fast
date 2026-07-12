@@ -26,9 +26,86 @@ def load_module():
     sys.modules["keep_codex_fast"] = module
     assert spec.loader is not None
     spec.loader.exec_module(module)
-    module.codex_processes_running = lambda: []
+    fixture_executable = Path("/fixture/ChatGPT.app/Contents/MacOS/ChatGPT")
+    fixture_inventory = module.RuntimeInventory(
+        (
+            module.AppBundle(
+                "ChatGPT.app",
+                Path("/fixture/ChatGPT.app"),
+                True,
+                True,
+                fixture_executable,
+                (fixture_executable,),
+                version="26.7.12",
+            ),
+        ),
+        (),
+    )
+    module.discover_current_runtime = lambda: fixture_inventory
+    module.probe_current_processes = lambda inventory: module.ProcessProbe("clear")
+    module.wait_for_process_change = lambda inventory: (_ for _ in ()).throw(
+        AssertionError("smoke tests must never enter the live wait path")
+    )
+    module.subprocess.check_output = lambda *args, **kwargs: (_ for _ in ()).throw(
+        AssertionError("smoke tests must never invoke a live subprocess probe")
+    )
     module.top_node_processes = lambda details=False: module.report("top_node_processes skipped_in_smoke")
     return module
+
+
+def create_sqlx_migration_table(conn: sqlite3.Connection, version: int = 40) -> None:
+    conn.execute(
+        """
+        create table _sqlx_migrations (
+            version bigint primary key,
+            description text not null,
+            installed_on timestamp not null default current_timestamp,
+            success boolean not null,
+            checksum blob not null,
+            execution_time bigint not null
+        )
+        """
+    )
+    conn.execute(
+        """
+        insert into _sqlx_migrations
+            (version, description, success, checksum, execution_time)
+        values (?, 'smoke fixture', 1, x'00', 1)
+        """,
+        (version,),
+    )
+
+
+def create_official_log_store(path: Path) -> None:
+    conn = sqlite3.connect(path)
+    create_sqlx_migration_table(conn, version=2)
+    conn.execute(
+        """
+        create table logs (
+            id integer primary key,
+            ts integer not null,
+            ts_nanos integer not null,
+            level text not null,
+            target text not null,
+            feedback_log_body text not null,
+            module_path text,
+            file text,
+            line integer,
+            thread_id text,
+            process_uuid text not null,
+            estimated_bytes integer not null
+        )
+        """
+    )
+    conn.execute(
+        """
+        insert into logs
+            (ts, ts_nanos, level, target, feedback_log_body, process_uuid, estimated_bytes)
+        values (1, 1, 'INFO', 'fixture', 'fixture log', 'fixture-process', 11)
+        """
+    )
+    conn.commit()
+    conn.close()
 
 
 def make_fake_home(root: Path) -> dict[str, Path]:
@@ -52,10 +129,11 @@ def make_fake_home(root: Path) -> dict[str, Path]:
     os.utime(worktree, (old_time, old_time))
 
     log_file = codex_home / "logs_2.sqlite"
-    log_file.write_text("log", encoding="utf-8")
+    create_official_log_store(log_file)
 
     state_db = codex_home / "state_5.sqlite"
     conn = sqlite3.connect(state_db)
+    create_sqlx_migration_table(conn)
     conn.execute(
         "create table threads (id text primary key, title text, first_user_message text, preview text, rollout_path text, cwd text, updated_at integer, archived_at integer, archived integer)"
     )
@@ -137,6 +215,7 @@ def make_archive_marker_matrix_home(root: Path) -> dict[str, object]:
     rollouts: dict[str, Path] = {}
     state_db = codex_home / "state_5.sqlite"
     conn = sqlite3.connect(state_db)
+    create_sqlx_migration_table(conn)
     conn.execute(
         "create table threads (id text primary key, title text, first_user_message text, preview text, rollout_path text, cwd text, updated_at integer, archived_at integer, archived integer, has_user_event integer)"
     )
@@ -188,6 +267,7 @@ def make_malformed_local_task_home(root: Path, *, include_archived_column: bool 
     (codex_home / ".codex-global-state.json").write_text('{"pinned-thread-ids":[]}', encoding="utf-8")
     state_db = codex_home / "state_5.sqlite"
     conn = sqlite3.connect(state_db)
+    create_sqlx_migration_table(conn)
     if include_archived_column:
         conn.execute(
             """
@@ -388,7 +468,12 @@ def assert_session_alias_detection(module) -> None:
         alias_home = alias_root / ".codex"
         conn = module.sqlite_connect(alias_home / "state_5.sqlite", readonly=True)
         try:
-            candidates = module.active_session_candidates(conn, alias_home, 10)
+            candidates = module.active_session_candidates(
+                conn,
+                alias_home,
+                alias_home / "sessions",
+                10,
+            )
         finally:
             conn.close()
         assert len(candidates) == 1
@@ -660,6 +745,7 @@ def assert_metadata_restore_refuses_schema_drift(module) -> None:
         state_db = paths["state_db"]
         state_db.unlink()
         conn = sqlite3.connect(state_db)
+        create_sqlx_migration_table(conn)
         conn.execute(
             "create table threads (id text primary key, title text, first_user_message text, rollout_path text, cwd text, updated_at integer, archived_at integer, archived integer)"
         )
@@ -718,6 +804,7 @@ def assert_legacy_manifest_restore(module) -> None:
         # first_user_message present: restore title + first_user_message, leave preview untouched.
         state_db = td / "state-present.sqlite"
         conn = sqlite3.connect(state_db)
+        create_sqlx_migration_table(conn)
         conn.execute(
             "create table threads (id text primary key, title text, first_user_message text, preview text)"
         )
@@ -741,6 +828,7 @@ def assert_legacy_manifest_restore(module) -> None:
         # first_user_message absent: fail closed, leave unrelated title/preview unchanged.
         state_db = td / "state-absent.sqlite"
         conn = sqlite3.connect(state_db)
+        create_sqlx_migration_table(conn)
         conn.execute("create table threads (id text primary key, title text, preview text)")
         conn.execute(
             "insert into threads values (?,?,?)",
@@ -799,6 +887,7 @@ def assert_metadata_restore_rolls_back_staged_update(module) -> None:
         )
         state_db = td / "state.sqlite"
         conn = sqlite3.connect(state_db)
+        create_sqlx_migration_table(conn)
         conn.execute("create table threads (id text primary key, title text, first_user_message text)")
         conn.executemany(
             "insert into threads values (?,?,?)",
@@ -830,6 +919,110 @@ def assert_metadata_restore_rolls_back_staged_update(module) -> None:
         conn.close()
         assert first == ("ROW1-TITLE-SENTINEL", "ROW1-FUM-SENTINEL"), "the first record's staged update must roll back"
         assert second == ("ROW2-TITLE-SENTINEL", "ROW2-FUM-SENTINEL"), "the refused record must remain unchanged"
+
+
+def assert_restore_scripts_handle_python_hostile_paths(module) -> None:
+    hostile_segment = "hostile-'single'-double\"quote-slash\\-terminal" + "\\"
+    thread_id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td) / hostile_segment
+        metadata_backup = root / "metadata-backup"
+        metadata_backup.mkdir(parents=True)
+        metadata_db = root / ("metadata-db-'quote'" + "\\")
+        conn = sqlite3.connect(metadata_db)
+        conn.execute("create table threads (id text primary key, title text, preview text)")
+        conn.execute(
+            "insert into threads values (?,?,?)",
+            (thread_id, "current title", "current preview"),
+        )
+        conn.commit()
+        conn.close()
+        metadata_manifest = metadata_backup / ("metadata-manifest-'quote'" + "\\")
+        metadata_manifest.write_text(
+            json.dumps(
+                {
+                    "thread_id": thread_id,
+                    "old_title": "restored title",
+                    "new_title": "current title",
+                    "preview_column": "preview",
+                    "old_preview": "restored preview",
+                    "new_preview": "current preview",
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        module.write_thread_metadata_restore_script(
+            metadata_manifest,
+            metadata_db,
+            metadata_backup,
+        )
+        metadata_restore = metadata_backup / "restore-thread-metadata.py"
+        metadata_code = compile(
+            metadata_restore.read_text(encoding="utf-8"),
+            str(metadata_restore),
+            "exec",
+        )
+        exec(metadata_code, {"__name__": "__main__"})
+        conn = sqlite3.connect(metadata_db)
+        restored_metadata = conn.execute(
+            "select title, preview from threads where id=?",
+            (thread_id,),
+        ).fetchone()
+        conn.close()
+        assert restored_metadata == ("restored title", "restored preview")
+
+        session_backup = root / "session-backup"
+        session_backup.mkdir()
+        session_db = root / ("session-db-'quote'" + "\\")
+        archived_rollout = root / ("archived-rollout-'quote'" + "\\")
+        original_rollout = root / ("original-rollout-'quote'" + "\\")
+        archived_rollout.write_text("restore me\n", encoding="utf-8")
+        conn = sqlite3.connect(session_db)
+        conn.execute(
+            "create table threads (id text primary key, rollout_path text, archived integer, archived_at integer)"
+        )
+        conn.execute(
+            "insert into threads values (?,?,?,?)",
+            (thread_id, str(archived_rollout), 1, 123),
+        )
+        conn.commit()
+        conn.close()
+        session_manifest = session_backup / ("session-manifest-'quote'" + "\\")
+        session_manifest.write_text(
+            json.dumps(
+                {
+                    "thread_id": thread_id,
+                    "from": str(original_rollout),
+                    "to": str(archived_rollout),
+                    "bytes": archived_rollout.stat().st_size,
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        module.write_session_restore_script(
+            session_manifest,
+            session_db,
+            session_backup,
+            restore_name="restore-hostile-session.py",
+        )
+        session_restore = session_backup / "restore-hostile-session.py"
+        session_code = compile(
+            session_restore.read_text(encoding="utf-8"),
+            str(session_restore),
+            "exec",
+        )
+        exec(session_code, {"__name__": "__main__"})
+        assert original_rollout.read_text(encoding="utf-8") == "restore me\n"
+        assert not archived_rollout.exists()
+        conn = sqlite3.connect(session_db)
+        restored_session = conn.execute(
+            "select rollout_path, archived, archived_at from threads where id=?",
+            (thread_id,),
+        ).fetchone()
+        conn.close()
+        assert restored_session == (str(original_rollout), 0, None)
 
 
 def assert_malformed_local_task_report_mode(module) -> None:
@@ -1065,6 +1258,7 @@ def assert_archive_marker_matrix_consumers(module) -> None:
                 module.repair_thread_metadata_bloat(
                     conn,
                     codex_home,
+                    paths["state_db"],
                     backup,
                     apply=False,
                     details=False,
@@ -1073,8 +1267,23 @@ def assert_archive_marker_matrix_consumers(module) -> None:
                 )
             text = output.getvalue()
 
-            session_ids = [c.thread_id for c in module.active_session_candidates(conn, codex_home, 10)]
-            malformed_ids = [c.thread_id for c in module.malformed_local_task_candidates(conn, codex_home)]
+            session_ids = [
+                c.thread_id
+                for c in module.active_session_candidates(
+                    conn,
+                    codex_home,
+                    codex_home / "sessions",
+                    10,
+                )
+            ]
+            malformed_ids = [
+                c.thread_id
+                for c in module.malformed_local_task_candidates(
+                    conn,
+                    codex_home,
+                    codex_home / "sessions",
+                )
+            ]
 
             # After all selection/report calls, no consumer may have flipped an archive marker.
             after = {
@@ -1117,6 +1326,7 @@ def main() -> int:
     assert_metadata_restore_refuses_schema_drift(module)
     assert_legacy_manifest_restore(module)
     assert_metadata_restore_rolls_back_staged_update(module)
+    assert_restore_scripts_handle_python_hostile_paths(module)
     assert_malformed_local_task_report_mode(module)
     assert_malformed_local_task_archive_is_explicit(module)
     assert_malformed_local_task_archive_mode(module)
