@@ -5,7 +5,7 @@ Progress report for orchestrate-loop execution of [the modernization plan](2026-
 Branch:
 
 - `feature/chatgpt-codex-maintenance-modernization`, created from `archive-malformed-local-tasks`
-- Last updated: `2026-07-12T11:39:17Z`
+- Last updated: `2026-07-12T11:56:23Z`
 
 ## Autonomy boundaries
 
@@ -59,7 +59,11 @@ Branch:
 - **Review gate:** PASSED in RepoPrompt chat `review-wi-02-4AFE15` after three iterative passes. The first pass found unknown top-level peers authorizing stale state, one process probe covering multiple mutation phases, and unsafe raw-string restore paths. The second pass closed those findings and found unresolved CLI symlink aliases. The fix retains bundle and CLI aliases across canonical-path merging and fingerprints alias drift. The third pass reported no remaining P1, P2, or P3 findings. Independent read-only agents reproduced each pre-fix counterexample and re-audited the stable tree clean.
 - **Refactor gate:** PASSED in separate RepoPrompt chat `wi-02-refactor-gate-524921`. The chat selected one material low-risk refactor: `_affinity_gaps` now centralizes only required-column affinity comparison while callers retain all role, status, issue, capability, alternative-field, and fail-closed policy. The same chat re-reviewed the helper and reported no remaining material pre-commit refactor opportunity.
 - **Commits:** `fe39451aa1c0567133d9251872f5a62721df2839`: `feat: discover unified Codex runtime state`.
-- **Issues and action items:** No accepted WI-02 gap remains. RepoPrompt sessions `F61C2582-7208-4741-A650-3DDDF640FF4A`, `828BA13D-6A31-43DA-AB2C-C854101B277B`, and `70CD97C8-B53D-43E4-975F-E84F7C0FA93A` stopped before edits. Harness agents provided the documented fallback while RepoPrompt remained authoritative for review and refactor. Refactor session `17E8D8CD-8F16-4123-846E-355FDC7684F0` had two failed transient-file creation calls and left no artifact. Its initial read-only status/list command also omitted RTK and used a compound shell command. The orchestrator corrected the session before further shell use, and every later command used one RTK-prefixed invocation. WI-03 owns retained-feature migration and evidence-gate decisions. The installed copy remains untouched until WI-05 deployment parity.
+- **Issues and action items:** No accepted WI-02 product gap remains.
+  - **RepoPrompt stalls:** Sessions `F61C2582-7208-4741-A650-3DDDF640FF4A`, `828BA13D-6A31-43DA-AB2C-C854101B277B`, and `70CD97C8-B53D-43E4-975F-E84F7C0FA93A` stopped before edits. Harness agents provided the documented fallback while RepoPrompt remained authoritative for review and refactor.
+  - **RTK correction:** Refactor session `17E8D8CD-8F16-4123-846E-355FDC7684F0` had two failed transient-file creation calls and left no artifact. Its initial read-only status/list command omitted RTK and used a compound shell command. The orchestrator corrected the session before further shell use, and every later command used one RTK-prefixed invocation.
+  - **Workflow deviation:** The orchestrator dispatched the single approved refactor directly from the review chat's detailed edit shape instead of generating the separate plan-mode export first. A retrospective plan-mode audit couldn't certify test structure because RepoPrompt omitted the six test files from its supplied contents. The ledger records that result as a process deviation, not evidence. The valid refactor evidence remains the original separate chat and same-chat follow-up, the full six-suite run, byte-identical reports, and the independent audit. WI-03 must create any required plan-mode refactor export before editing.
+  - **Next ownership:** WI-03 owns retained-feature migration and evidence-gate decisions. The installed copy remains untouched until WI-05 deployment parity.
 
 ## WI-03: Feature migration and evidence gates
 
