@@ -745,25 +745,13 @@ def sqlite_backup(src: Path, dst: Path) -> None:
 
 
 def copy_if_exists(src: Path, dst: Path) -> None:
-    if not src.exists():
+    if not src.exists() and not src.is_symlink():
         return
     dst.parent.mkdir(parents=True, exist_ok=True)
-    if src.is_dir():
-        shutil.copytree(
-            src,
-            dst,
-            ignore=shutil.ignore_patterns(
-                "node_modules",
-                ".git",
-                ".next",
-                "dist",
-                "build",
-                ".venv",
-                "__pycache__",
-                ".pytest_cache",
-            ),
-            dirs_exist_ok=True,
-        )
+    if src.is_symlink():
+        shutil.copy2(src, dst, follow_symlinks=False)
+    elif src.is_dir():
+        shutil.copytree(src, dst, symlinks=True)
     else:
         shutil.copy2(src, dst)
     report(f"backed_up {src.name}")
@@ -776,16 +764,31 @@ def backup_metadata(
     *,
     expected_identity: StoreFileIdentity,
 ) -> None:
+    destination_is_inside_home = _inside(backup_root.absolute(), codex_home.absolute()) or _inside(
+        canonical_path(backup_root),
+        canonical_path(codex_home),
+    )
+    if destination_is_inside_home:
+        report("backup_blocked reason=destination_inside_codex_home")
+        raise RuntimeError("backup destination is inside Codex home")
+
+    if backup_root.exists():
+        try:
+            destination_is_empty = backup_root.is_dir() and not any(backup_root.iterdir())
+        except OSError:
+            report("backup_blocked reason=destination_unreadable")
+            raise RuntimeError("backup destination is unreadable") from None
+        if not destination_is_empty:
+            report("backup_blocked reason=destination_not_empty")
+            raise RuntimeError("backup destination is not empty")
+
     require_store_identity(state_db, expected_identity)
     backup_root.mkdir(parents=True, exist_ok=True)
     for name in [
         ".codex-global-state.json",
         "config.toml",
         "history.jsonl",
-        "installation_id",
-        "models_cache.json",
         "session_index.jsonl",
-        "version.json",
         "memories",
         "skills",
         "rules",

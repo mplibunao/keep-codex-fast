@@ -387,6 +387,197 @@ def assert_backup_only_mode(module) -> None:
         assert len(preview) > 240, "backup-only mode must not trim previews"
 
 
+def assert_exact_backup_inventory(module) -> None:
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        paths = make_fake_home(root)
+        codex_home = paths["codex_home"]
+        backup = root / "backup-inventory"
+
+        continuity_files = {
+            ".codex-global-state.json": b'{"pinned-thread-ids":[]}',
+            "config.toml": b'fixture = "config"\n',
+            "history.jsonl": b'{"fixture":"history"}\n',
+            "session_index.jsonl": b'{"fixture":"session-index"}\n',
+        }
+        for name, payload in continuity_files.items():
+            (codex_home / name).write_bytes(payload)
+
+        user_directories = ("memories", "skills", "rules", "plugins", "automations")
+        nested_directory_sentinels = (
+            "node_modules",
+            ".git",
+            ".next",
+            "dist",
+            "build",
+            ".venv",
+            "__pycache__",
+            ".pytest_cache",
+        )
+        for name in user_directories[:-1]:
+            source = codex_home / name
+            nested = source / "nested"
+            nested.mkdir(parents=True)
+            (nested / "payload.bin").write_bytes(f"fixture-{name}".encode())
+            for nested_directory_name in nested_directory_sentinels:
+                sentinel = source / nested_directory_name / "nested" / "sentinel.bin"
+                sentinel.parent.mkdir(parents=True)
+                sentinel.write_bytes(b"\x00\xff" + f"{name}:{nested_directory_name}".encode())
+
+        top_level_target = root / "top-level-user-directory"
+        top_level_target.mkdir()
+        (top_level_target / "payload.bin").write_bytes(b"top-level-target")
+        (codex_home / user_directories[-1]).symlink_to(
+            top_level_target,
+            target_is_directory=True,
+        )
+
+        symlink_source = codex_home / user_directories[0]
+        (symlink_source / "internal-link").symlink_to(Path("nested") / "payload.bin")
+        external_credential_target = root / ("au" + "th.json")
+        external_credential_payload = b"external-credential-target"
+        external_credential_target.write_bytes(external_credential_payload)
+        (symlink_source / "external-link").symlink_to(external_credential_target)
+        (symlink_source / "dangling-link").symlink_to("missing-target")
+
+        omitted_entries = ("installation_id", "models_cache.json", "version.json")
+        for name in omitted_entries:
+            (codex_home / name).write_bytes(f"omitted-{name}".encode())
+        credential_entries = ("au" + "th.json", "credentials.json")
+        for name in credential_entries:
+            (codex_home / name).write_bytes(f"credential-{name}".encode())
+
+        args = argparse.Namespace(
+            apply=False,
+            backup_only=True,
+            details=False,
+            wait_for_codex_exit=False,
+            codex_home=str(codex_home),
+            backup_root=str(backup),
+            archive_older_than_days=10,
+            rotate_logs_above_mb=0,
+            thread_title_limit=120,
+            thread_preview_limit=240,
+            repair_thread_metadata_bloat=False,
+        )
+        assert module.run(args) == 0
+
+        expected_entries = {
+            *continuity_files,
+            *user_directories,
+            paths["state_db"].name,
+        }
+        assert {entry.name for entry in backup.iterdir()} == expected_entries
+        for name, payload in continuity_files.items():
+            assert (backup / name).read_bytes() == payload
+        def tree_payloads(root: Path):
+            return {
+                entry.relative_path: (entry.kind, entry.payload, entry.children)
+                for entry in iter_tree_entries(root)
+            }
+
+        for name in user_directories:
+            assert tree_payloads(backup / name) == tree_payloads(codex_home / name)
+
+        for name in ("internal-link", "external-link", "dangling-link"):
+            source_link = symlink_source / name
+            backup_link = backup / user_directories[0] / name
+            assert source_link.is_symlink()
+            assert backup_link.is_symlink()
+            assert os.readlink(backup_link) == os.readlink(source_link)
+        assert (backup / user_directories[-1]).is_symlink()
+        assert os.readlink(backup / user_directories[-1]) == os.readlink(
+            codex_home / user_directories[-1]
+        )
+        assert not any(
+            entry.kind == "file" and entry.payload == external_credential_payload
+            for entry in iter_tree_entries(backup / user_directories[0])
+        )
+
+        for name in (*omitted_entries, *credential_entries):
+            assert not (backup / name).exists()
+
+
+def assert_nonempty_backup_destination_is_rejected(module) -> None:
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        paths = make_fake_home(root)
+        backup = root / "backup-stale"
+        backup.mkdir()
+        omitted_sentinel = backup / "installation_id"
+        credential_sentinel = backup / ("au" + "th.json")
+        omitted_sentinel.write_bytes(b"stale-omitted")
+        credential_sentinel.write_bytes(b"stale-credential")
+
+        live_before = snapshot_tree(paths["codex_home"])
+        backup_before = snapshot_tree(backup)
+        args = argparse.Namespace(
+            apply=True,
+            backup_only=False,
+            details=False,
+            wait_for_codex_exit=False,
+            codex_home=str(paths["codex_home"]),
+            backup_root=str(backup),
+            archive_older_than_days=10,
+            rotate_logs_above_mb=0,
+            thread_title_limit=120,
+            thread_preview_limit=240,
+            repair_thread_metadata_bloat=False,
+        )
+
+        output = io.StringIO()
+        failed_closed = False
+        with contextlib.redirect_stdout(output):
+            try:
+                module.run(args)
+            except RuntimeError:
+                failed_closed = True
+
+        assert failed_closed
+        assert "backup_blocked reason=destination_not_empty" in output.getvalue()
+        assert str(backup) not in output.getvalue()
+        assert snapshot_tree(backup) == backup_before
+        assert snapshot_tree(paths["codex_home"]) == live_before
+
+
+def assert_backup_destination_inside_home_is_rejected(module) -> None:
+    with tempfile.TemporaryDirectory() as td:
+        paths = make_fake_home(Path(td))
+        backup = paths["codex_home"] / "memories" / "nested-backup"
+        backup.mkdir(parents=True)
+        (backup / "canary.bin").write_bytes(b"destination-canary")
+
+        live_before = snapshot_tree(paths["codex_home"])
+        backup_before = snapshot_tree(backup)
+        args = argparse.Namespace(
+            apply=True,
+            backup_only=False,
+            details=False,
+            wait_for_codex_exit=False,
+            codex_home=str(paths["codex_home"]),
+            backup_root=str(backup),
+            archive_older_than_days=10,
+            rotate_logs_above_mb=0,
+            thread_title_limit=120,
+            thread_preview_limit=240,
+            repair_thread_metadata_bloat=False,
+        )
+
+        output = io.StringIO()
+        failed_closed = False
+        with contextlib.redirect_stdout(output):
+            try:
+                module.run(args)
+            except RuntimeError:
+                failed_closed = True
+
+        assert failed_closed
+        assert "backup_blocked reason=destination_inside_codex_home" in output.getvalue()
+        assert str(backup) not in output.getvalue()
+        assert snapshot_tree(backup) == backup_before
+        assert snapshot_tree(paths["codex_home"]) == live_before
+
+
 def assert_session_alias_detection(module) -> None:
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
@@ -1340,6 +1531,9 @@ def main() -> int:
     assert_archive_marker_matrix_consumers(module)
     assert_report_mode(module)
     assert_backup_only_mode(module)
+    assert_exact_backup_inventory(module)
+    assert_nonempty_backup_destination_is_rejected(module)
+    assert_backup_destination_inside_home_is_rejected(module)
     assert_session_alias_detection(module)
     assert_normal_apply_does_not_repair_thread_metadata(module)
     assert_metadata_repair_only_mode(module)

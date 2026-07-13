@@ -19,7 +19,7 @@ Primary principle: preserve continuity before applying changes. For active repo 
 - Archive or move files instead of deleting them. Do not permanently delete user chats, logs, memories, skills, plugins, or automations.
 - Write manifests and restore scripts when sessions are moved.
 - If Codex is running, default to report-only. Apply changes only after Codex is closed or when the user explicitly accepts waiting for Codex to exit.
-- Never modify or copy credential files unless the user explicitly asks for that. Back up memory/skill/plugin/automation files before touching local state.
+- Never modify or copy credential files unless the user explicitly asks for that. Back up only the contract-selected state database; `.codex-global-state.json`, `config.toml`, `history.jsonl`, and `session_index.jsonl`; and user-authored `memories`, `skills`, `rules`, `plugins`, and `automations` directories.
 - Treat backup folders as private local artifacts because they can contain Codex metadata. Do not ask users to publish or share backups unless they have reviewed them first.
 - Do not print raw thread IDs, chat titles, local paths, or process paths unless the user asks for details or runs `--details`.
 - Before applying changes, tell the user to create handoff docs for active repo chats they may continue.
