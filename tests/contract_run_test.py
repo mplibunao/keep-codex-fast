@@ -17,9 +17,13 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPT = ROOT / "scripts" / "keep_codex_fast.py"
-sys.path.insert(0, str(ROOT / "tests"))
+TESTS_DIR = ROOT / "tests"
+if str(TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(TESTS_DIR))
 import contract_test as fixtures  # noqa: E402
+from tree_snapshot import iter_tree_entries  # noqa: E402
+
+SCRIPT = ROOT / "scripts" / "keep_codex_fast.py"
 
 
 SnapshotEntry = tuple[str, int, int, bytes, tuple[str, ...]]
@@ -62,39 +66,17 @@ def load_module():
 def snapshot_tree(root: Path) -> dict[str, SnapshotEntry]:
     """Capture recursive identity, contents, timestamps, and directory listings."""
 
-    snapshot: dict[str, SnapshotEntry] = {}
-    for current, directories, files in os.walk(root, followlinks=False):
-        current_path = Path(current)
-        relative_current = current_path.relative_to(root).as_posix()
-        current_stat = current_path.lstat()
-        snapshot[relative_current] = (
-            "directory",
-            current_stat.st_mtime_ns,
-            current_stat.st_ino,
-            b"",
-            tuple(sorted(directories + files)),
+    return {
+        entry.relative_path: (
+            entry.kind,
+            entry.mtime_ns,
+            entry.inode,
+            entry.payload,
+            entry.children,
         )
-        for name in sorted(files):
-            path = current_path / name
-            relative = path.relative_to(root).as_posix()
-            stat = path.lstat()
-            if path.is_symlink():
-                snapshot[relative] = (
-                    "symlink",
-                    stat.st_mtime_ns,
-                    stat.st_ino,
-                    os.readlink(path).encode(),
-                    (),
-                )
-            else:
-                snapshot[relative] = (
-                    "file",
-                    stat.st_mtime_ns,
-                    stat.st_ino,
-                    path.read_bytes(),
-                    (),
-                )
-    return snapshot
+        for entry in iter_tree_entries(root)
+        if not (entry.kind == "symlink" and entry.is_symlinked_directory)
+    }
 
 
 def make_log_store(path: Path) -> None:
@@ -160,9 +142,9 @@ def add_maintenance_bait(codex_home: Path, *, log_store: bool = True) -> None:
         encoding="utf-8",
     )
     (codex_home / "history.jsonl").write_text('{"fixture":"continuity"}\n', encoding="utf-8")
-    worktree = codex_home / "worktrees" / "private-stale-worktree"
+    worktree = codex_home / "worktrees" / "fixture-worktree"
     worktree.mkdir(parents=True)
-    (worktree / "payload.txt").write_text("do not move", encoding="utf-8")
+    (worktree / "payload.txt").write_text("fixture", encoding="utf-8")
     old_time = time.time() - 60 * 86400
     os.utime(worktree, (old_time, old_time))
     if log_store:
@@ -191,7 +173,6 @@ def make_args(codex_home: Path, backup_root: Path, mode: str) -> argparse.Namesp
         codex_home=str(codex_home),
         backup_root=str(backup_root),
         archive_older_than_days=10,
-        worktree_older_than_days=7,
         rotate_logs_above_mb=0,
         thread_title_limit=8,
         thread_preview_limit=8,
@@ -247,7 +228,8 @@ def assert_supported_modes() -> None:
             before = snapshot_tree(codex_home)
             config_before = (codex_home / "config.toml").read_bytes()
             log_before = (codex_home / "logs_2.sqlite").read_bytes()
-            worktree = codex_home / "worktrees" / "private-stale-worktree"
+            worktree = codex_home / "worktrees" / "fixture-worktree"
+            worktree_before = snapshot_tree(worktree)
             output = run_capture(module, make_args(codex_home, backup_root, mode))
 
             assert "store_contract status=supported reason=single-compatible-top-level-state" in output
@@ -301,6 +283,9 @@ def assert_supported_modes() -> None:
                     source_conn.close()
                     backup_conn.close()
                 assert not rollout.exists()
+                assert snapshot_tree(worktree) == worktree_before, (
+                    "normal apply must preserve the worktree tree, bytes, and metadata"
+                )
                 restore = backup_root / "restore-sessions.py"
                 assert restore.is_file()
                 assert str(state_db) in restore.read_text(encoding="utf-8")
@@ -335,9 +320,7 @@ def assert_supported_modes() -> None:
                     encoding="utf-8"
                 )
                 assert not (backup_root / "restore-sessions.py").exists()
-                assert not (backup_root / "moved-worktrees.jsonl").exists()
                 assert not (codex_home / "archived_sessions").exists()
-                assert not (codex_home / "archived_worktrees").exists()
                 assert not (codex_home / "archived_logs").exists()
                 assert module.discover_store_contract(codex_home).status == "supported"
 
@@ -345,7 +328,7 @@ def assert_supported_modes() -> None:
 def make_unsupported_home(root: Path, scenario: str) -> tuple[Path, str, str, tuple[str, ...]]:
     codex_home = root / ".codex"
     add_maintenance_bait(codex_home, log_store=scenario != "missing")
-    private_names = ["secret-contract-project", "private-stale-worktree"]
+    private_names = ["secret-contract-project", "fixture-worktree"]
     expected_status = "unsupported"
     expected_candidate_status = ""
 
@@ -429,20 +412,13 @@ def install_unsupported_tripwires(module) -> dict[str, list[bool]]:
     module.active_session_candidates = forbidden
     module.archive_sessions = forbidden
 
-    original_worktrees = module.move_stale_worktrees
     original_logs = module.rotate_logs
-
-    def report_only_worktrees(codex_home, backup_root, days, stamp, apply, details=False):
-        assert apply is False and details is False
-        calls["report_only_mutators"].append(True)
-        return original_worktrees(codex_home, backup_root, days, stamp, apply, details)
 
     def report_only_logs(codex_home, log_contract, threshold_mb, stamp, apply, details=False):
         assert apply is False and details is False
         calls["report_only_mutators"].append(True)
         return original_logs(codex_home, log_contract, threshold_mb, stamp, apply, details)
 
-    module.move_stale_worktrees = report_only_worktrees
     module.rotate_logs = report_only_logs
     return calls
 
@@ -490,7 +466,7 @@ def assert_unsupported_mode_matrix() -> None:
                 else:
                     assert f"mutation_blocked reason=store_contract_{expected_status}:" in output
                 assert all(calls["sqlite_readonly"])
-                assert len(calls["report_only_mutators"]) == 2
+                assert len(calls["report_only_mutators"]) == 1
 
 
 def assert_contract_path_disclosure_is_opt_in() -> None:
@@ -560,7 +536,7 @@ def assert_selected_store_failure_stops_mutation() -> None:
             holding = root / f"held-{failure_stage}.db"
             config_before = (codex_home / "config.toml").read_bytes()
             log_before = (codex_home / "logs_2.sqlite").read_bytes()
-            worktree = codex_home / "worktrees" / "private-stale-worktree"
+            worktree = codex_home / "worktrees" / "fixture-worktree"
             module = load_module()
 
             if failure_stage == "before-backup":
@@ -618,11 +594,10 @@ def assert_selected_store_failure_stops_mutation() -> None:
                 assert holding.is_file()
                 assert not state_db.exists(), "a writable connection must never recreate a missing store"
             assert rollout.is_file(), "session archival must not run after store disappearance"
-            assert worktree.is_dir(), "worktree movement must not run after store disappearance"
+            assert worktree.is_dir(), "store failure must leave unrelated worktrees untouched"
             assert (codex_home / "config.toml").read_bytes() == config_before
             assert (codex_home / "logs_2.sqlite").read_bytes() == log_before
             assert not (codex_home / "archived_sessions").exists()
-            assert not (codex_home / "archived_worktrees").exists()
             assert not (codex_home / "archived_logs").exists()
             if failure_stage == "before-backup":
                 assert not backup_root.exists()
@@ -690,7 +665,6 @@ def assert_same_path_replacement_is_rejected() -> None:
         assert authorized_rollout.is_file()
         assert replacement_rollout.is_file()
         assert not (codex_home / "archived_sessions").exists()
-        assert not (codex_home / "archived_worktrees").exists()
         assert not (codex_home / "archived_logs").exists()
 
 

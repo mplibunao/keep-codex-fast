@@ -2013,38 +2013,6 @@ conn.close()
     report_artifact("session_restore_script", restore, details)
 
 
-def move_stale_worktrees(
-    codex_home: Path,
-    backup_root: Path,
-    days: int,
-    stamp: str,
-    apply: bool,
-    details: bool = False,
-) -> None:
-    root = codex_home / "worktrees"
-    if not root.exists():
-        report("worktree_candidates 0")
-        return
-    cutoff = time.time() - days * 24 * 60 * 60
-    candidates = [path for path in root.iterdir() if path.is_dir() and path.stat().st_mtime < cutoff]
-    total = sum(size_bytes(path) for path in candidates)
-    report(f"worktree_candidates {len(candidates)}")
-    report(f"worktree_candidate_gb {gb(total)}")
-    if not apply or not candidates:
-        return
-    archive_root = codex_home / "archived_worktrees" / f"keep-codex-fast-{stamp}"
-    manifest = backup_root / "moved-worktrees.jsonl"
-    archive_root.mkdir(parents=True, exist_ok=True)
-    with manifest.open("w", encoding="utf-8") as handle:
-        for source in candidates:
-            dest = archive_root / source.name
-            item_size = size_bytes(source)
-            shutil.move(str(source), str(dest))
-            handle.write(json.dumps({"from": str(source), "to": str(dest), "bytes": item_size}) + "\n")
-    report_artifact("worktree_archive_root", archive_root, details)
-    report_artifact("worktree_manifest", manifest, details)
-
-
 def _log_archive_root_is_bounded(codex_home: Path, archive_root: Path) -> bool:
     archive_parent = archive_root.parent
     try:
@@ -2203,7 +2171,7 @@ def top_node_processes(details: bool) -> None:
 
 
 def verify_sizes(codex_home: Path) -> None:
-    for rel in ["sessions", "archived_sessions", "worktrees", "archived_worktrees", "archived_logs"]:
+    for rel in ["sessions", "archived_sessions", "archived_logs"]:
         path = codex_home / rel
         if path.exists():
             report(f"size_{rel}_gb {gb(size_bytes(path))}")
@@ -2584,27 +2552,6 @@ def run(args: argparse.Namespace) -> int:
     else:
         report(f"state_store skipped_contract_status={contract.status}")
 
-    if decision.apply_maintenance:
-        phase_refresh = refresh_phase_authority(
-            "worktree_move",
-            decision,
-            codex_home,
-            authority_contract,
-            authority_inventory,
-            details=args.details,
-        )
-        if phase_refresh is None:
-            return 130
-        decision, observed_contract = phase_refresh
-    move_stale_worktrees(
-        codex_home,
-        backup_root,
-        args.worktree_older_than_days,
-        stamp,
-        decision.apply_maintenance,
-        args.details,
-    )
-
     if decision.rotate_log_family:
         phase_refresh = refresh_phase_authority(
             "log_rotation",
@@ -2651,7 +2598,6 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--codex-home", help="Override Codex home. Defaults to CODEX_HOME or ~/.codex.")
     parser.add_argument("--backup-root", help="Override backup output folder.")
     parser.add_argument("--archive-older-than-days", type=int, default=10)
-    parser.add_argument("--worktree-older-than-days", type=int, default=7)
     parser.add_argument("--rotate-logs-above-mb", type=int, default=64)
     parser.add_argument(
         "--thread-title-limit",
@@ -2675,7 +2621,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         action="store_true",
         help=(
             "With --apply --repair-thread-metadata-bloat, repair only thread title/preview metadata. "
-            "Skip session archives, worktree moves, log rotation, and path normalization."
+            "Skip session archives, log rotation, and path normalization."
         ),
     )
     args = parser.parse_args(argv)

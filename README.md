@@ -2,7 +2,7 @@
 
 ![Keep Codex Fast cover](assets/keep-codex-fast-cover.png)
 
-When Codex starts feeling heavy after weeks of chats, terminals, logs, worktrees, and project history, this gives you a calm way to inspect what is going on and reduce local drag.
+When Codex starts feeling heavy after weeks of chats, terminals, logs, and project history, this gives you a calm way to inspect what is going on and reduce local drag.
 
 This skill helps you organize local state without losing context.
 
@@ -13,7 +13,7 @@ The rule is simple:
 ## Three Modes
 
 - **Inspect:** report-only, no writes.
-- **Maintain:** normal apply; backs up, archives old sessions, moves stale worktrees, rotates logs, and normalizes paths. It does not trim thread title/preview metadata.
+- **Maintain:** normal apply; backs up, archives old sessions, rotates logs, and normalizes paths. It does not trim thread title/preview metadata.
 - **Optional repair:** only with `--apply --repair-thread-metadata-bloat`; shortens oversized SQLite display title/preview metadata after backup. The transcript stays intact.
 
 ## Who This Is For
@@ -37,7 +37,6 @@ It helps Codex:
 - back up important state before applying changes
 - archive old chats instead of deleting them
 - detect pathological thread title/preview metadata that can slow chat navigation
-- move stale worktrees out of the hot path
 - rotate large logs
 - report heavy Node/dev processes without killing them
 
@@ -96,7 +95,7 @@ Use $keep-codex-fast to apply safe Codex maintenance.
 
 Before changing anything, confirm that important active repo chats have handoff docs or do not need them.
 
-Then back up first, archive instead of deleting, move stale worktrees, rotate large logs, and verify the result.
+Then back up first, archive instead of deleting, rotate large logs, and verify the result.
 
 If Codex is currently running, do not mutate local state. Tell me to close Codex first.
 ```
@@ -137,7 +136,7 @@ The reminder should:
 - never pass --apply or run mutating maintenance automatically
 - never archive, move, rotate, normalize, delete, or mutate local Codex state
 - remind me to create comprehensive handoff docs and reactivation prompts for active repo chats before any manual apply
-- summarize active session size, archived session size, extended path candidates, old session candidates, worktree candidates, log size, and top Node/dev processes
+- summarize active session size, archived session size, extended path candidates, old session candidates, log size, and top Node/dev processes
 - report heavy Node/dev processes without killing them
 - tell me that manual apply should only happen after I confirm handoffs exist or are not needed and Codex is closed
 ```
@@ -179,7 +178,7 @@ Backup folders can contain private local Codex metadata. Keep them on your machi
 Apply core maintenance actions. This does not trim thread title/preview metadata:
 
 ```bash
-python scripts/keep_codex_fast.py --apply --archive-older-than-days 10 --worktree-older-than-days 7
+python scripts/keep_codex_fast.py --apply --archive-older-than-days 10
 ```
 
 Optionally repair oversized title/preview metadata only when the report recommends it:
@@ -199,12 +198,11 @@ python scripts/keep_codex_fast.py --apply --wait-for-codex-exit
 The skill can safely handle:
 
 - old non-pinned active sessions
-- stale worktrees
 - large `logs_2.sqlite*` files
 - Windows `\\?\C:\...` path mismatches in local SQLite text fields
 - oversized thread title and first-message preview metadata in `state_5.sqlite`, only with `--repair-thread-metadata-bloat`
 
-It does not permanently delete chats, logs, or worktrees. It moves them into archive folders and writes backup/restore artifacts before applying changes.
+It does not permanently delete chats or logs. It moves them into archive folders and writes backup/restore artifacts before applying changes.
 
 ## Mental Model
 

@@ -17,6 +17,11 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
+TESTS_DIR = ROOT / "tests"
+if str(TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(TESTS_DIR))
+from tree_snapshot import iter_tree_entries  # noqa: E402
+
 SCRIPT = ROOT / "scripts" / "keep_codex_fast.py"
 
 
@@ -108,6 +113,21 @@ def create_official_log_store(path: Path) -> None:
     conn.close()
 
 
+def snapshot_tree(root: Path) -> dict[str, tuple[int, int, int, bytes, tuple[str, ...]]]:
+    """Capture recursive paths, contents, identity, timestamps, and directory listings."""
+
+    return {
+        entry.relative_path: (
+            entry.mode,
+            entry.mtime_ns,
+            entry.inode,
+            entry.payload,
+            entry.children,
+        )
+        for entry in iter_tree_entries(root)
+    }
+
+
 def make_fake_home(root: Path) -> dict[str, Path]:
     codex_home = root / ".codex"
     sessions = codex_home / "sessions" / "2026" / "01" / "01"
@@ -123,7 +143,7 @@ def make_fake_home(root: Path) -> dict[str, Path]:
         encoding="utf-8",
     )
 
-    worktree = codex_home / "worktrees" / "oldtree"
+    worktree = codex_home / "worktrees" / "fixture-worktree"
     worktree.mkdir(parents=True)
     (worktree / "file.txt").write_text("x", encoding="utf-8")
     os.utime(worktree, (old_time, old_time))
@@ -305,7 +325,6 @@ def assert_report_mode(module) -> None:
             codex_home=str(paths["codex_home"]),
             backup_root=str(backup),
             archive_older_than_days=10,
-            worktree_older_than_days=7,
             rotate_logs_above_mb=0,
             thread_title_limit=120,
             thread_preview_limit=240,
@@ -316,7 +335,7 @@ def assert_report_mode(module) -> None:
             assert module.run(args) == 0
         text = output.getvalue()
         assert paths["rollout"].exists(), "report mode must not move sessions"
-        assert paths["worktree"].exists(), "report mode must not move worktrees"
+        assert paths["worktree"].exists(), "report mode must leave unrelated worktrees untouched"
         assert paths["log_file"].exists(), "report mode must not rotate logs"
         assert not backup.exists(), "report mode must not create backup artifacts"
         assert "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa" not in text
@@ -344,7 +363,6 @@ def assert_backup_only_mode(module) -> None:
             codex_home=str(paths["codex_home"]),
             backup_root=str(backup),
             archive_older_than_days=10,
-            worktree_older_than_days=7,
             rotate_logs_above_mb=0,
             thread_title_limit=120,
             thread_preview_limit=240,
@@ -352,7 +370,7 @@ def assert_backup_only_mode(module) -> None:
         )
         assert module.run(args) == 0
         assert paths["rollout"].exists(), "backup-only mode must not move sessions"
-        assert paths["worktree"].exists(), "backup-only mode must not move worktrees"
+        assert paths["worktree"].exists(), "backup-only mode must leave unrelated worktrees untouched"
         assert paths["log_file"].exists(), "backup-only mode must not rotate logs"
         assert (backup / "state_5.sqlite").exists()
         assert (backup / "config.toml").exists()
@@ -398,6 +416,7 @@ def assert_apply_mode(module) -> None:
     with tempfile.TemporaryDirectory() as td:
         paths = make_fake_home(Path(td))
         config_before = (paths["codex_home"] / "config.toml").read_bytes()
+        worktree_before = snapshot_tree(paths["worktree"])
         backup = Path(td) / "backup-apply"
         args = argparse.Namespace(
             apply=True,
@@ -407,7 +426,6 @@ def assert_apply_mode(module) -> None:
             codex_home=str(paths["codex_home"]),
             backup_root=str(backup),
             archive_older_than_days=10,
-            worktree_older_than_days=7,
             rotate_logs_above_mb=0,
             thread_title_limit=120,
             thread_preview_limit=240,
@@ -430,14 +448,15 @@ def assert_apply_mode(module) -> None:
         assert len(first_user_message) > 240
         assert len(preview) <= 240
         assert not paths["rollout"].exists()
-        assert not paths["worktree"].exists()
+        assert snapshot_tree(paths["worktree"]) == worktree_before, (
+            "normal apply must preserve the worktree tree, bytes, and metadata"
+        )
         assert not paths["log_file"].exists()
         assert (paths["codex_home"] / "config.toml").read_bytes() == config_before
         assert (backup / "restore-sessions.py").exists()
         assert (backup / "restore-thread-metadata.py").exists()
         assert (backup / "moved-sessions.jsonl").exists()
         assert (backup / "thread-metadata-repairs.jsonl").exists()
-        assert (backup / "moved-worktrees.jsonl").exists()
 
 
 def assert_pinned_session_survives_old_session_archive(module) -> None:
@@ -451,7 +470,6 @@ def assert_pinned_session_survives_old_session_archive(module) -> None:
             codex_home=str(paths["codex_home"]),
             backup_root=str(Path(td) / "backup-pinned-session"),
             archive_older_than_days=10,
-            worktree_older_than_days=7,
             rotate_logs_above_mb=64,
             thread_title_limit=120,
             thread_preview_limit=240,
@@ -490,7 +508,6 @@ def assert_normal_apply_does_not_repair_thread_metadata(module) -> None:
             codex_home=str(paths["codex_home"]),
             backup_root=str(backup),
             archive_older_than_days=10,
-            worktree_older_than_days=7,
             rotate_logs_above_mb=64,
             thread_title_limit=120,
             thread_preview_limit=240,
@@ -527,7 +544,6 @@ def assert_metadata_repair_only_mode(module) -> None:
             codex_home=str(paths["codex_home"]),
             backup_root=str(backup),
             archive_older_than_days=10,
-            worktree_older_than_days=7,
             rotate_logs_above_mb=0,
             thread_title_limit=120,
             thread_preview_limit=240,
@@ -562,7 +578,6 @@ def assert_metadata_repair_only_mode(module) -> None:
         assert (backup / "thread-metadata-repairs.jsonl").exists()
         assert not (backup / "restore-sessions.py").exists()
         assert not (backup / "moved-sessions.jsonl").exists()
-        assert not (backup / "moved-worktrees.jsonl").exists()
 
 
 def assert_metadata_restore_round_trip(module) -> None:
@@ -587,7 +602,6 @@ def assert_metadata_restore_round_trip(module) -> None:
             codex_home=str(paths["codex_home"]),
             backup_root=str(backup),
             archive_older_than_days=10,
-            worktree_older_than_days=7,
             rotate_logs_above_mb=0,
             thread_title_limit=120,
             thread_preview_limit=240,
@@ -638,7 +652,6 @@ def assert_metadata_restore_refuses_schema_drift(module) -> None:
             codex_home=str(paths["codex_home"]),
             backup_root=str(backup),
             archive_older_than_days=10,
-            worktree_older_than_days=7,
             rotate_logs_above_mb=0,
             thread_title_limit=120,
             thread_preview_limit=240,

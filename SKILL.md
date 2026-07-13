@@ -1,6 +1,6 @@
 ---
 name: "keep-codex-fast"
-description: "Use when Codex feels slow or bloated, when local sessions/logs/worktrees have grown over time, or when a user wants safe maintenance for Codex Desktop/CLI state. Provides a read-only report by default, backs up before applying changes, archives instead of deleting, normalizes Windows extended paths, rotates large logs, and moves stale worktrees."
+description: "Use when Codex feels slow or bloated, when local sessions or logs have grown over time, or when a user wants safe maintenance for Codex Desktop/CLI state. Provides a read-only report by default, backs up before applying changes, archives instead of deleting, normalizes Windows extended paths, and rotates large logs."
 metadata:
   short-description: "Safe Codex local-state maintenance"
 ---
@@ -16,8 +16,8 @@ Primary principle: preserve continuity before applying changes. For active repo 
 - Inspect before mutating.
 - The first run must be report-only. Report mode must not write files, create backups, move folders, or change local Codex state.
 - Back up before applying changes. Use `--backup-only` when the user wants backups without moving or changing local state.
-- Archive or move files instead of deleting them. Do not permanently delete user chats, logs, worktrees, memories, skills, plugins, or automations.
-- Write manifests and restore scripts when sessions/worktrees are moved.
+- Archive or move files instead of deleting them. Do not permanently delete user chats, logs, memories, skills, plugins, or automations.
+- Write manifests and restore scripts when sessions are moved.
 - If Codex is running, default to report-only. Apply changes only after Codex is closed or when the user explicitly accepts waiting for Codex to exit.
 - Never modify or copy credential files unless the user explicitly asks for that. Back up memory/skill/plugin/automation files before touching local state.
 - Treat backup folders as private local artifacts because they can contain Codex metadata. Do not ask users to publish or share backups unless they have reviewed them first.
@@ -31,9 +31,9 @@ Primary principle: preserve continuity before applying changes. For active repo 
 The supported workflows are:
 
 - Inspect: report-only, no writes.
-- Maintain: normal `--apply`; backs up, archives old sessions, moves stale worktrees, rotates logs, and normalizes paths. It does not trim thread title/preview metadata.
+- Maintain: normal `--apply`; backs up, archives old sessions, rotates logs, and normalizes paths. It does not trim thread title/preview metadata.
 - Optional repair: `--apply --repair-thread-metadata-bloat`; shortens oversized SQLite display title/preview metadata after backup. The rollout transcript stays intact.
-- Isolated metadata repair: `python scripts/keep_codex_fast.py --apply --repair-thread-metadata-bloat --metadata-repair-only`; repairs oversized thread titles and the schema-selected preview column after the normal backup, then writes the metadata repair manifest and restore script. It does not archive sessions, normalize paths, move worktrees, or rotate logs.
+- Isolated metadata repair: `python scripts/keep_codex_fast.py --apply --repair-thread-metadata-bloat --metadata-repair-only`; repairs oversized thread titles and the schema-selected preview column after the normal backup, then writes the metadata repair manifest and restore script. It does not archive sessions, normalize paths, or rotate logs.
 - Desktop routing triage: when new Desktop chats stay on thinking, classify the log pattern before applying maintenance. Live routing failures aren't cleanup targets.
 
 ## Default Workflow
@@ -50,7 +50,6 @@ python scripts/keep_codex_fast.py
    - archived session size
    - largest active sessions
    - thread metadata bloat: active title/preview character totals, the SQLite preview source column, and length/limit counts
-   - stale worktree candidates
    - log size
    - bad Windows `\\?\` path counts
    - top Node/dev processes
@@ -61,7 +60,7 @@ python scripts/keep_codex_fast.py
 6. If the user wants to apply the recommended maintenance, ask them to close Codex or use `--wait-for-codex-exit`, then run:
 
 ```bash
-python scripts/keep_codex_fast.py --apply --archive-older-than-days 10 --worktree-older-than-days 7
+python scripts/keep_codex_fast.py --apply --archive-older-than-days 10
 ```
 
 7. Verify after applying:
@@ -82,7 +81,6 @@ If the user wants automation and the Codex app automation tool is available, cre
 - Backs up important metadata to `~/Documents/Codex/codex-backups/keep-codex-fast-*`.
 - Archives old non-pinned sessions to `~/.codex/archived_sessions/`.
 - Normalizes Windows extended paths like `\\?\C:\...` inside local SQLite text fields.
-- Moves stale worktrees to `~/.codex/archived_worktrees/`.
 - Rotates `logs_2.sqlite*` into `~/.codex/archived_logs/` only when above the threshold.
 - Reports heavy Node processes without killing them.
 - Reports pathological active thread titles and preview metadata. It prefers `threads.preview` when present and falls back to `threads.first_user_message` on older schemas. It only repairs metadata when the user explicitly opts in with `--repair-thread-metadata-bloat`.
@@ -194,7 +192,7 @@ The reminder should:
 - never pass --apply or run mutating maintenance automatically
 - never archive, move, rotate, normalize, delete, or mutate local Codex state
 - remind me to create comprehensive handoff docs and reactivation prompts for active repo chats before any manual apply
-- summarize active session size, archived session size, extended path candidates, old session candidates, worktree candidates, log size, and top Node/dev processes
+- summarize active session size, archived session size, extended path candidates, old session candidates, log size, and top Node/dev processes
 - report heavy Node/dev processes without killing them
 - tell me that manual apply should only happen after I confirm handoffs exist or are not needed and Codex is closed
 ```
@@ -203,7 +201,7 @@ The reminder should:
 
 Avoid these behaviors:
 
-- deleting sessions, logs, worktrees, memories, plugins, or skills permanently
+- deleting sessions, logs, memories, plugins, or skills permanently
 - applying changes while Codex is actively writing the DB
 - archiving important repo chats before creating handoff docs
 - treating active history size as "bad" without checking whether the user needs continuity
@@ -214,7 +212,7 @@ Avoid these behaviors:
 
 ## User-Facing Caution
 
-Tell users this does not permanently delete chats, worktrees, or logs. It moves them into archive folders and writes restore helpers.
+Tell users this does not permanently delete chats or logs. It moves them into archive folders and writes restore helpers.
 
 Also tell users that thread title/preview bloat repair is not part of normal apply. Normal use only reports title/preview bloat. Recommend `--repair-thread-metadata-bloat` only as an optional extra when the report shows large metadata payloads and the user understands that SQLite display metadata will be shortened while the real transcript remains in rollout JSONL.
 

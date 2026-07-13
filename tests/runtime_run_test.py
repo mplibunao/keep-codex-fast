@@ -162,13 +162,13 @@ def assert_wait_refresh_order_and_version_drift(module_factory) -> None:
         backup = root / "backup-wait"
         module = module_factory()
         events = []
-        versions = [f"{index}.0.0" for index in range(1, 10)]
+        versions = [f"{index}.0.0" for index in range(1, 9)]
         install_sequences(
             module,
             [runtime(module, version=version) for version in versions],
             [
                 module.ProcessProbe("blocked"),
-                *(module.ProcessProbe("clear") for _ in range(9)),
+                *(module.ProcessProbe("clear") for _ in range(8)),
             ],
             events,
         )
@@ -206,8 +206,6 @@ def assert_wait_refresh_order_and_version_drift(module_factory) -> None:
             "discover:7.0.0",
             "probe:clear",
             "discover:8.0.0",
-            "probe:clear",
-            "discover:9.0.0",
             "probe:clear",
         ]
 
@@ -355,8 +353,8 @@ def assert_log_uncertainty_only_skips_rotation(module_factory) -> None:
         module = module_factory()
         install_sequences(
             module,
-            [runtime(module) for _ in range(7)],
-            [module.ProcessProbe("clear") for _ in range(7)],
+            [runtime(module) for _ in range(6)],
+            [module.ProcessProbe("clear") for _ in range(6)],
             [],
         )
         result, output = capture_run(module, run_fixtures.make_args(home, backup, "apply"))
@@ -376,8 +374,8 @@ def assert_log_uncertainty_only_skips_rotation(module_factory) -> None:
         module = module_factory()
         install_sequences(
             module,
-            [runtime(module) for _ in range(8)],
-            [module.ProcessProbe("clear") for _ in range(8)],
+            [runtime(module) for _ in range(7)],
+            [module.ProcessProbe("clear") for _ in range(7)],
             [],
         )
         original_backup = module.backup_metadata
@@ -403,7 +401,7 @@ def assert_metadata_only_isolation(module_factory) -> None:
         backup = root / "backup-metadata-only"
         config_before = (home / "config.toml").read_bytes()
         log_before = (home / "logs_2.sqlite").read_bytes()
-        worktree = home / "worktrees" / "private-stale-worktree"
+        worktree = home / "worktrees" / "fixture-worktree"
         module = module_factory()
         install_sequences(
             module,
@@ -426,7 +424,6 @@ def assert_metadata_only_isolation(module_factory) -> None:
             conn.close()
         assert len(title) <= 8
         assert not (home / "archived_sessions").exists()
-        assert not (home / "archived_worktrees").exists()
         assert not (home / "archived_logs").exists()
 
 
@@ -438,8 +435,8 @@ def assert_all_mutating_phases_are_freshly_gated(module_factory) -> None:
         module = module_factory()
         install_sequences(
             module,
-            [runtime(module) for _ in range(8)],
-            [module.ProcessProbe("clear") for _ in range(8)],
+            [runtime(module) for _ in range(7)],
+            [module.ProcessProbe("clear") for _ in range(7)],
             [],
         )
         phases = []
@@ -458,7 +455,6 @@ def assert_all_mutating_phases_are_freshly_gated(module_factory) -> None:
             "metadata_repair",
             "old_session_archive",
             "sqlite_maintenance",
-            "worktree_move",
             "log_rotation",
         ]
 
@@ -469,7 +465,7 @@ def assert_process_block_latches_after_session_archive(module_factory) -> None:
         home, _state, rollout = run_fixtures.make_supported_home(root)
         backup = root / "backup-process-phase-block"
         config = home / "config.toml"
-        worktree = home / "worktrees" / "private-stale-worktree"
+        worktree = home / "worktrees" / "fixture-worktree"
         log = home / "logs_2.sqlite"
         config_before = config.read_bytes()
         log_before = log.read_bytes()
@@ -511,8 +507,6 @@ def assert_process_block_latches_after_session_archive(module_factory) -> None:
         assert config.read_bytes() == config_before
         assert worktree.is_dir()
         assert log.read_bytes() == log_before
-        assert not (backup / "moved-worktrees.jsonl").exists()
-        assert not (home / "archived_worktrees").exists()
         assert not (home / "archived_logs").exists()
         assert sqlite_maintenance == []
         assert len(events) == 12 and events[-1] == "probe:blocked"
@@ -524,7 +518,7 @@ def assert_state_drift_latches_after_session_archive(module_factory) -> None:
         home, _state, rollout = run_fixtures.make_supported_home(root)
         backup = root / "backup-state-phase-drift"
         config = home / "config.toml"
-        worktree = home / "worktrees" / "private-stale-worktree"
+        worktree = home / "worktrees" / "fixture-worktree"
         log = home / "logs_2.sqlite"
         config_before = config.read_bytes()
         log_before = log.read_bytes()
@@ -558,8 +552,6 @@ def assert_state_drift_latches_after_session_archive(module_factory) -> None:
         assert config.read_bytes() == config_before
         assert worktree.is_dir()
         assert log.read_bytes() == log_before
-        assert not (backup / "moved-worktrees.jsonl").exists()
-        assert not (home / "archived_worktrees").exists()
         assert not (home / "archived_logs").exists()
         assert len(events) == 12 and events[-1] == "probe:clear"
 
