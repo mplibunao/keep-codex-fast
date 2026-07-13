@@ -51,14 +51,11 @@ def runtime(module, *, root="/fixture/ChatGPT.app", version="26.7.12", extra=())
 def install_sequences(module, inventories, probes, events):
     inventories = list(inventories)
     probes = list(probes)
-    last_inventory = inventories[-1]
-
     def discover():
-        nonlocal last_inventory
-        if inventories:
-            last_inventory = inventories.pop(0)
-        events.append(f"discover:{last_inventory.bundles[0].version}")
-        return last_inventory
+        assert inventories, "unexpected runtime discovery"
+        inventory = inventories.pop(0)
+        events.append(f"discover:{inventory.bundles[0].version}")
+        return inventory
 
     def probe(inventory):
         assert probes, "unexpected process probe"
@@ -66,14 +63,21 @@ def install_sequences(module, inventories, probes, events):
         events.append(f"probe:{result.status}")
         return result
 
+    def assert_exhausted():
+        assert not inventories, f"unused runtime inventories: {len(inventories)}"
+        assert not probes, f"unused process probes: {len(probes)}"
+
     module.discover_current_runtime = discover
     module.probe_current_processes = probe
+    module.assert_sequences_exhausted = assert_exhausted
 
 
 def capture_run(module, args):
     output = io.StringIO()
     with contextlib.redirect_stdout(output):
         result = module.run(args)
+    if hasattr(module, "assert_sequences_exhausted"):
+        module.assert_sequences_exhausted()
     return result, output.getvalue()
 
 
@@ -158,13 +162,13 @@ def assert_wait_refresh_order_and_version_drift(module_factory) -> None:
         backup = root / "backup-wait"
         module = module_factory()
         events = []
-        versions = [f"{index}.0.0" for index in range(1, 11)]
+        versions = [f"{index}.0.0" for index in range(1, 10)]
         install_sequences(
             module,
             [runtime(module, version=version) for version in versions],
             [
                 module.ProcessProbe("blocked"),
-                *(module.ProcessProbe("clear") for _ in range(10)),
+                *(module.ProcessProbe("clear") for _ in range(9)),
             ],
             events,
         )
@@ -204,8 +208,6 @@ def assert_wait_refresh_order_and_version_drift(module_factory) -> None:
             "discover:8.0.0",
             "probe:clear",
             "discover:9.0.0",
-            "probe:clear",
-            "discover:10.0.0",
             "probe:clear",
         ]
 
@@ -298,8 +300,8 @@ def assert_post_backup_gates(module_factory) -> None:
         module = module_factory()
         install_sequences(
             module,
-            [runtime(module) for _ in range(8)],
-            [module.ProcessProbe("clear") for _ in range(8)],
+            [runtime(module) for _ in range(2)],
+            [module.ProcessProbe("clear") for _ in range(2)],
             [],
         )
         original_backup = module.backup_metadata
@@ -353,8 +355,8 @@ def assert_log_uncertainty_only_skips_rotation(module_factory) -> None:
         module = module_factory()
         install_sequences(
             module,
-            [runtime(module) for _ in range(8)],
-            [module.ProcessProbe("clear") for _ in range(8)],
+            [runtime(module) for _ in range(7)],
+            [module.ProcessProbe("clear") for _ in range(7)],
             [],
         )
         result, output = capture_run(module, run_fixtures.make_args(home, backup, "apply"))
@@ -374,8 +376,8 @@ def assert_log_uncertainty_only_skips_rotation(module_factory) -> None:
         module = module_factory()
         install_sequences(
             module,
-            [runtime(module) for _ in range(9)],
-            [module.ProcessProbe("clear") for _ in range(9)],
+            [runtime(module) for _ in range(8)],
+            [module.ProcessProbe("clear") for _ in range(8)],
             [],
         )
         original_backup = module.backup_metadata
@@ -436,8 +438,8 @@ def assert_all_mutating_phases_are_freshly_gated(module_factory) -> None:
         module = module_factory()
         install_sequences(
             module,
-            [runtime(module) for _ in range(10)],
-            [module.ProcessProbe("clear") for _ in range(10)],
+            [runtime(module) for _ in range(8)],
+            [module.ProcessProbe("clear") for _ in range(8)],
             [],
         )
         phases = []
@@ -456,7 +458,6 @@ def assert_all_mutating_phases_are_freshly_gated(module_factory) -> None:
             "metadata_repair",
             "old_session_archive",
             "sqlite_maintenance",
-            "config_prune",
             "worktree_move",
             "log_rotation",
         ]
@@ -476,12 +477,10 @@ def assert_process_block_latches_after_session_archive(module_factory) -> None:
         events = []
         install_sequences(
             module,
-            [runtime(module) for _ in range(8)],
+            [runtime(module) for _ in range(6)],
             [
                 *(module.ProcessProbe("clear") for _ in range(5)),
                 module.ProcessProbe("blocked"),
-                module.ProcessProbe("clear"),
-                module.ProcessProbe("clear"),
             ],
             events,
         )
@@ -512,51 +511,11 @@ def assert_process_block_latches_after_session_archive(module_factory) -> None:
         assert config.read_bytes() == config_before
         assert worktree.is_dir()
         assert log.read_bytes() == log_before
-        assert not (backup / "pruned-projects.txt").exists()
         assert not (backup / "moved-worktrees.jsonl").exists()
         assert not (home / "archived_worktrees").exists()
         assert not (home / "archived_logs").exists()
         assert sqlite_maintenance == []
         assert len(events) == 12 and events[-1] == "probe:blocked"
-
-
-def assert_runtime_drift_latches_before_config(module_factory) -> None:
-    with tempfile.TemporaryDirectory() as temporary:
-        root = Path(temporary)
-        home, _state, rollout = run_fixtures.make_supported_home(root)
-        backup = root / "backup-runtime-phase-drift"
-        config = home / "config.toml"
-        worktree = home / "worktrees" / "private-stale-worktree"
-        log = home / "logs_2.sqlite"
-        config_before = config.read_bytes()
-        log_before = log.read_bytes()
-        module = module_factory()
-        events = []
-        inventories = [runtime(module) for _ in range(6)]
-        inventories.extend(
-            (
-                runtime(module, root="/fixture/ReplacementChatGPT.app", version="drift"),
-                runtime(module),
-            )
-        )
-        install_sequences(
-            module,
-            inventories,
-            [module.ProcessProbe("clear") for _ in range(8)],
-            events,
-        )
-        result, output = capture_run(module, run_fixtures.make_args(home, backup, "apply"))
-        assert result == 0
-        assert "mutation_phase_blocked phase=config_prune reason=config_prune_writer_or_state_changed" in output
-        assert not rollout.exists()
-        assert config.read_bytes() == config_before
-        assert worktree.is_dir()
-        assert log.read_bytes() == log_before
-        assert not (backup / "pruned-projects.txt").exists()
-        assert not (backup / "moved-worktrees.jsonl").exists()
-        assert not (home / "archived_worktrees").exists()
-        assert not (home / "archived_logs").exists()
-        assert len(events) == 14 and events[-2:] == ["discover:drift", "probe:clear"]
 
 
 def assert_state_drift_latches_after_session_archive(module_factory) -> None:
@@ -573,8 +532,8 @@ def assert_state_drift_latches_after_session_archive(module_factory) -> None:
         events = []
         install_sequences(
             module,
-            [runtime(module) for _ in range(8)],
-            [module.ProcessProbe("clear") for _ in range(8)],
+            [runtime(module) for _ in range(6)],
+            [module.ProcessProbe("clear") for _ in range(6)],
             events,
         )
         original_archive_sessions = module.archive_sessions
@@ -599,45 +558,10 @@ def assert_state_drift_latches_after_session_archive(module_factory) -> None:
         assert config.read_bytes() == config_before
         assert worktree.is_dir()
         assert log.read_bytes() == log_before
-        assert not (backup / "pruned-projects.txt").exists()
         assert not (backup / "moved-worktrees.jsonl").exists()
         assert not (home / "archived_worktrees").exists()
         assert not (home / "archived_logs").exists()
         assert len(events) == 12 and events[-1] == "probe:clear"
-
-
-def assert_backup_only_artifact_gate_is_fail_closed(module_factory) -> None:
-    with tempfile.TemporaryDirectory() as temporary:
-        root = Path(temporary)
-        home, state, _rollout = run_fixtures.make_supported_home(root)
-        backup = root / "backup-only-phase-block"
-        config_before = (home / "config.toml").read_bytes()
-        worktree = home / "worktrees" / "private-stale-worktree"
-        log_before = (home / "logs_2.sqlite").read_bytes()
-        module = module_factory()
-        events = []
-        install_sequences(
-            module,
-            [runtime(module) for _ in range(3)],
-            [
-                module.ProcessProbe("clear"),
-                module.ProcessProbe("blocked"),
-                module.ProcessProbe("clear"),
-            ],
-            events,
-        )
-        result, output = capture_run(
-            module,
-            run_fixtures.make_args(home, backup, "backup-only"),
-        )
-        assert result == 0
-        assert "mutation_phase_blocked phase=config_prune reason=config_prune_process_blocked" in output
-        assert (backup / state.name).is_file()
-        assert not (backup / "pruned-projects.txt").exists()
-        assert (home / "config.toml").read_bytes() == config_before
-        assert worktree.is_dir()
-        assert (home / "logs_2.sqlite").read_bytes() == log_before
-        assert len(events) == 4 and events[-1] == "probe:blocked"
 
 
 def assert_phase_gate_interrupt_returns_130(module_factory) -> None:
@@ -742,9 +666,7 @@ def main() -> None:
     assert_metadata_only_isolation(load_module)
     assert_all_mutating_phases_are_freshly_gated(load_module)
     assert_process_block_latches_after_session_archive(load_module)
-    assert_runtime_drift_latches_before_config(load_module)
     assert_state_drift_latches_after_session_archive(load_module)
-    assert_backup_only_artifact_gate_is_fail_closed(load_module)
     assert_phase_gate_interrupt_returns_130(load_module)
     assert_version_and_path_redaction(load_module)
     assert_mutation_decision_is_frozen(load_module)

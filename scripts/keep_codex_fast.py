@@ -24,15 +24,6 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 
-THREAD_ID_RE = re.compile(
-    r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})",
-    re.I,
-)
-PROJECT_HEADER_RE = re.compile(r"^\[projects\.([\"'])(.+)\1\]\s*$")
-TEMP_PROJECT_RE = re.compile(
-    r"(\\AppData\\Local\\Temp\\|/AppData/Local/Temp/|\\Temp\\codex-|/Temp/codex-|\\Temp\\spark-|/Temp/spark-)",
-    re.I,
-)
 DEFAULT_TITLE_LIMIT = 120
 DEFAULT_PREVIEW_LIMIT = 240
 SUPPORTED_STATE_MIGRATION = 40
@@ -2022,45 +2013,6 @@ conn.close()
     report_artifact("session_restore_script", restore, details)
 
 
-def prune_config(codex_home: Path, backup_root: Path, apply: bool, write_artifacts: bool) -> None:
-    path = codex_home / "config.toml"
-    if not path.exists():
-        report("config_prune_candidates 0")
-        return
-    lines = path.read_text(encoding="utf-8-sig").splitlines()
-    out: list[str] = []
-    removed: list[str] = []
-    i = 0
-    while i < len(lines):
-        line = lines[i]
-        match = PROJECT_HEADER_RE.match(line)
-        if not match:
-            out.append(line)
-            i += 1
-            continue
-        project_path = match.group(2)
-        block = [line]
-        i += 1
-        while i < len(lines) and not lines[i].startswith("["):
-            block.append(lines[i])
-            i += 1
-        should_remove = bool(TEMP_PROJECT_RE.search(project_path)) or not Path(project_path).exists()
-        if should_remove:
-            removed.append(project_path)
-        else:
-            out.extend(block)
-
-    if write_artifacts:
-        (backup_root / "pruned-projects.txt").write_text(
-            "\n".join(removed) + ("\n" if removed else ""),
-            encoding="utf-8",
-        )
-    report(f"config_prune_candidates {len(removed)}")
-    if apply and removed:
-        path.write_text("\n".join(out) + "\n", encoding="utf-8")
-        report("config_pruned applied")
-
-
 def move_stale_worktrees(
     codex_home: Path,
     backup_root: Path,
@@ -2355,7 +2307,6 @@ def refresh_phase_authority(
     expected_contract: StoreContract,
     expected_inventory: RuntimeInventory,
     *,
-    enabled: bool,
     details: bool,
     require_log_family: bool = False,
 ) -> tuple[MutationDecision, StoreContract] | None:
@@ -2364,9 +2315,6 @@ def refresh_phase_authority(
     A downgraded decision is never reconsidered. This one-way latch prevents a later clear
     probe from re-enabling live-state or recovery-artifact writes after any uncertainty.
     """
-
-    if not enabled:
-        return decision, expected_contract
 
     try:
         refreshed_contract = discover_store_contract(codex_home)
@@ -2534,7 +2482,6 @@ def run(args: argparse.Namespace) -> int:
                 codex_home,
                 authority_contract,
                 authority_inventory,
-                enabled=True,
                 details=args.details,
             )
             if phase_refresh is None:
@@ -2559,7 +2506,6 @@ def run(args: argparse.Namespace) -> int:
                 codex_home,
                 authority_contract,
                 authority_inventory,
-                enabled=True,
                 details=args.details,
             )
             if phase_refresh is None:
@@ -2586,7 +2532,6 @@ def run(args: argparse.Namespace) -> int:
                 codex_home,
                 authority_contract,
                 authority_inventory,
-                enabled=True,
                 details=args.details,
             )
             if phase_refresh is None:
@@ -2620,7 +2565,6 @@ def run(args: argparse.Namespace) -> int:
                 codex_home,
                 authority_contract,
                 authority_inventory,
-                enabled=True,
                 details=args.details,
             )
             if phase_refresh is None:
@@ -2640,34 +2584,6 @@ def run(args: argparse.Namespace) -> int:
     else:
         report(f"state_store skipped_contract_status={contract.status}")
 
-    metadata_repair_only = bool(getattr(args, "metadata_repair_only", False))
-    config_artifact_requested = (
-        decision.perform_backup
-        and decision.blocked_reason is None
-        and not metadata_repair_only
-    )
-    if decision.apply_maintenance or config_artifact_requested:
-        phase_refresh = refresh_phase_authority(
-            "config_prune",
-            decision,
-            codex_home,
-            authority_contract,
-            authority_inventory,
-            enabled=True,
-            details=args.details,
-        )
-        if phase_refresh is None:
-            return 130
-        decision, observed_contract = phase_refresh
-    prune_config(
-        codex_home,
-        backup_root,
-        decision.apply_maintenance,
-        decision.perform_backup
-        and decision.blocked_reason is None
-        and not metadata_repair_only,
-    )
-
     if decision.apply_maintenance:
         phase_refresh = refresh_phase_authority(
             "worktree_move",
@@ -2675,7 +2591,6 @@ def run(args: argparse.Namespace) -> int:
             codex_home,
             authority_contract,
             authority_inventory,
-            enabled=True,
             details=args.details,
         )
         if phase_refresh is None:
@@ -2697,7 +2612,6 @@ def run(args: argparse.Namespace) -> int:
             codex_home,
             authority_contract,
             authority_inventory,
-            enabled=True,
             details=args.details,
             require_log_family=True,
         )
@@ -2761,7 +2675,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         action="store_true",
         help=(
             "With --apply --repair-thread-metadata-bloat, repair only thread title/preview metadata. "
-            "Skip session archives, worktree moves, log rotation, config pruning, and path normalization."
+            "Skip session archives, worktree moves, log rotation, and path normalization."
         ),
     )
     args = parser.parse_args(argv)

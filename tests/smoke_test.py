@@ -397,6 +397,7 @@ def assert_session_alias_detection(module) -> None:
 def assert_apply_mode(module) -> None:
     with tempfile.TemporaryDirectory() as td:
         paths = make_fake_home(Path(td))
+        config_before = (paths["codex_home"] / "config.toml").read_bytes()
         backup = Path(td) / "backup-apply"
         args = argparse.Namespace(
             apply=True,
@@ -431,9 +432,7 @@ def assert_apply_mode(module) -> None:
         assert not paths["rollout"].exists()
         assert not paths["worktree"].exists()
         assert not paths["log_file"].exists()
-        assert "DefinitelyMissingKeepCodexFast" not in (paths["codex_home"] / "config.toml").read_text(
-            encoding="utf-8"
-        )
+        assert (paths["codex_home"] / "config.toml").read_bytes() == config_before
         assert (backup / "restore-sessions.py").exists()
         assert (backup / "restore-thread-metadata.py").exists()
         assert (backup / "moved-sessions.jsonl").exists()
@@ -555,9 +554,6 @@ def assert_metadata_repair_only_mode(module) -> None:
         assert paths["worktree"].exists()
         assert paths["log_file"].exists()
         assert session_index.read_bytes() == sentinel
-        assert "DefinitelyMissingKeepCodexFast" in (paths["codex_home"] / "config.toml").read_text(
-            encoding="utf-8"
-        )
         assert (backup / "state_5.sqlite").exists()
         backup_session_index = backup / "session_index.jsonl"
         assert backup_session_index.exists()
@@ -567,7 +563,6 @@ def assert_metadata_repair_only_mode(module) -> None:
         assert not (backup / "restore-sessions.py").exists()
         assert not (backup / "moved-sessions.jsonl").exists()
         assert not (backup / "moved-worktrees.jsonl").exists()
-        assert not (backup / "pruned-projects.txt").exists()
 
 
 def assert_metadata_restore_round_trip(module) -> None:

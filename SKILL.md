@@ -1,6 +1,6 @@
 ---
 name: "keep-codex-fast"
-description: "Use when Codex feels slow or bloated, when local sessions/logs/worktrees/config have grown over time, or when a user wants safe maintenance for Codex Desktop/CLI state. Provides a read-only report by default, backs up before applying changes, archives instead of deleting, normalizes Windows extended paths, prunes dead config projects, rotates large logs, and moves stale worktrees."
+description: "Use when Codex feels slow or bloated, when local sessions/logs/worktrees have grown over time, or when a user wants safe maintenance for Codex Desktop/CLI state. Provides a read-only report by default, backs up before applying changes, archives instead of deleting, normalizes Windows extended paths, rotates large logs, and moves stale worktrees."
 metadata:
   short-description: "Safe Codex local-state maintenance"
 ---
@@ -31,9 +31,9 @@ Primary principle: preserve continuity before applying changes. For active repo 
 The supported workflows are:
 
 - Inspect: report-only, no writes.
-- Maintain: normal `--apply`; backs up, archives old sessions, moves stale worktrees, rotates logs, prunes dead config, and normalizes paths. It does not trim thread title/preview metadata.
+- Maintain: normal `--apply`; backs up, archives old sessions, moves stale worktrees, rotates logs, and normalizes paths. It does not trim thread title/preview metadata.
 - Optional repair: `--apply --repair-thread-metadata-bloat`; shortens oversized SQLite display title/preview metadata after backup. The rollout transcript stays intact.
-- Isolated metadata repair: `python scripts/keep_codex_fast.py --apply --repair-thread-metadata-bloat --metadata-repair-only`; repairs oversized thread titles and the schema-selected preview column after the normal backup, then writes the metadata repair manifest and restore script. It does not archive sessions, normalize paths, prune config, move worktrees, or rotate logs.
+- Isolated metadata repair: `python scripts/keep_codex_fast.py --apply --repair-thread-metadata-bloat --metadata-repair-only`; repairs oversized thread titles and the schema-selected preview column after the normal backup, then writes the metadata repair manifest and restore script. It does not archive sessions, normalize paths, move worktrees, or rotate logs.
 - Desktop routing triage: when new Desktop chats stay on thinking, classify the log pattern before applying maintenance. Live routing failures aren't cleanup targets.
 
 ## Default Workflow
@@ -53,7 +53,6 @@ python scripts/keep_codex_fast.py
    - stale worktree candidates
    - log size
    - bad Windows `\\?\` path counts
-   - config project prune candidates
    - top Node/dev processes
 4. Before applying changes, recommend that the user create handoffs for all active repo chats they may continue. Explain that handoffs let them archive heavy chats and resume from docs in fresh threads.
 5. Identify large/old active repo chats that may still matter. For each one the user wants to continue, create or update:
@@ -76,14 +75,13 @@ python scripts/keep_codex_fast.py
    - biweekly for lighter use
    - no reminder if they prefer manual maintenance
 
-If the user wants automation and the Codex app automation tool is available, create only a recurring report/reminder automation. Do not recommend recurring mutating maintenance, because automation cannot know whether the user created handoffs. The prompt must say not to pass `--apply`, not to archive/move/prune/rotate/normalize/delete/mutate local state, and to remind the user that manual apply should happen only after handoffs are confirmed and Codex is closed.
+If the user wants automation and the Codex app automation tool is available, create only a recurring report/reminder automation. Do not recommend recurring mutating maintenance, because automation cannot know whether the user created handoffs. The prompt must say not to pass `--apply`, not to archive/move/rotate/normalize/delete/mutate local state, and to remind the user that manual apply should happen only after handoffs are confirmed and Codex is closed.
 
 ## What Apply Does
 
 - Backs up important metadata to `~/Documents/Codex/codex-backups/keep-codex-fast-*`.
 - Archives old non-pinned sessions to `~/.codex/archived_sessions/`.
 - Normalizes Windows extended paths like `\\?\C:\...` inside local SQLite text fields.
-- Prunes missing/temp project blocks from `config.toml` and writes UTF-8 without BOM.
 - Moves stale worktrees to `~/.codex/archived_worktrees/`.
 - Rotates `logs_2.sqlite*` into `~/.codex/archived_logs/` only when above the threshold.
 - Reports heavy Node processes without killing them.
@@ -194,7 +192,7 @@ Schedule it weekly if I use Codex heavily, or biweekly if that seems safer.
 The reminder should:
 - run the keep-codex-fast report first
 - never pass --apply or run mutating maintenance automatically
-- never archive, move, prune, rotate, normalize, delete, or mutate local Codex state
+- never archive, move, rotate, normalize, delete, or mutate local Codex state
 - remind me to create comprehensive handoff docs and reactivation prompts for active repo chats before any manual apply
 - summarize active session size, archived session size, extended path candidates, old session candidates, worktree candidates, log size, and top Node/dev processes
 - report heavy Node/dev processes without killing them
@@ -211,14 +209,12 @@ Avoid these behaviors:
 - treating active history size as "bad" without checking whether the user needs continuity
 - treating preview metadata repair as deletion of the actual rollout transcript
 - killing Node/dev processes automatically
-- rewriting `config.toml` without a backup and parse check
-- writing UTF-8 TOML with a BOM on Windows
 - promising speed gains as universal fact; frame improvements as local-state maintenance results
 - making users feel like they did something wrong by using Codex heavily
 
 ## User-Facing Caution
 
-Tell users this does not permanently delete chats, worktrees, or logs. It moves them into archive folders and writes restore helpers. The only removed content is stale metadata, such as project entries pointing to folders that no longer exist, and even that happens after backing up `config.toml`.
+Tell users this does not permanently delete chats, worktrees, or logs. It moves them into archive folders and writes restore helpers.
 
 Also tell users that thread title/preview bloat repair is not part of normal apply. Normal use only reports title/preview bloat. Recommend `--repair-thread-metadata-bloat` only as an optional extra when the report shows large metadata payloads and the user understands that SQLite display metadata will be shortened while the real transcript remains in rollout JSONL.
 

@@ -429,14 +429,8 @@ def install_unsupported_tripwires(module) -> dict[str, list[bool]]:
     module.active_session_candidates = forbidden
     module.archive_sessions = forbidden
 
-    original_prune = module.prune_config
     original_worktrees = module.move_stale_worktrees
     original_logs = module.rotate_logs
-
-    def report_only_prune(codex_home, backup_root, apply, write_artifacts):
-        assert apply is False and write_artifacts is False
-        calls["report_only_mutators"].append(True)
-        return original_prune(codex_home, backup_root, apply, write_artifacts)
 
     def report_only_worktrees(codex_home, backup_root, days, stamp, apply, details=False):
         assert apply is False and details is False
@@ -448,7 +442,6 @@ def install_unsupported_tripwires(module) -> dict[str, list[bool]]:
         calls["report_only_mutators"].append(True)
         return original_logs(codex_home, log_contract, threshold_mb, stamp, apply, details)
 
-    module.prune_config = report_only_prune
     module.move_stale_worktrees = report_only_worktrees
     module.rotate_logs = report_only_logs
     return calls
@@ -497,7 +490,7 @@ def assert_unsupported_mode_matrix() -> None:
                 else:
                     assert f"mutation_blocked reason=store_contract_{expected_status}:" in output
                 assert all(calls["sqlite_readonly"])
-                assert len(calls["report_only_mutators"]) == 3
+                assert len(calls["report_only_mutators"]) == 2
 
 
 def assert_contract_path_disclosure_is_opt_in() -> None:
