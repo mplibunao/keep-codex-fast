@@ -7,6 +7,7 @@ import argparse
 import contextlib
 import io
 import os
+import re
 import sqlite3
 import sys
 import tempfile
@@ -17,6 +18,20 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 TESTS_DIR = ROOT / "tests"
+SNAPSHOT_DIR = TESTS_DIR / "output_snapshots"
+OUTPUT_SNAPSHOT_NAMES = (
+    "report",
+    "backup-only",
+    "apply",
+    "metadata-only",
+    "degraded-contract",
+    "running-app",
+    "probe-failure",
+)
+FIXTURE_THREAD_ID = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+FIXTURE_THREAD_TITLE = "Fixture thread"
+FIXTURE_THREAD_PREVIEW = "Fixture preview"
+OUTPUT_TIMESTAMP_RE = re.compile(r"\b\d{8}-\d{6}\b")
 if str(TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(TESTS_DIR))
 import contract_test as fixtures  # noqa: E402
@@ -181,6 +196,145 @@ def run_capture(module, args: argparse.Namespace) -> str:
     return output.getvalue()
 
 
+def normalize_output(output: str, temporary_root: Path) -> str:
+    """Normalize only timestamps, the temporary root, and platform separators."""
+
+    normalized = output
+    root_spellings = {str(temporary_root), str(temporary_root.resolve())}
+    for root_spelling in sorted(root_spellings, key=len, reverse=True):
+        normalized = normalized.replace(root_spelling, "<TEMP_ROOT>")
+    normalized = OUTPUT_TIMESTAMP_RE.sub("<TIMESTAMP>", normalized)
+    return normalized.replace("\\", "/")
+
+
+def changed_top_levels(
+    before: dict[str, SnapshotEntry],
+    after: dict[str, SnapshotEntry],
+) -> set[str]:
+    return {
+        relative_path.split("/", 1)[0]
+        for relative_path in set(before) | set(after)
+        if relative_path != "." and before.get(relative_path) != after.get(relative_path)
+    }
+
+
+def changed_home_surfaces(
+    before: dict[str, SnapshotEntry],
+    after: dict[str, SnapshotEntry],
+    state_db_name: str,
+) -> set[str]:
+    surfaces: set[str] = set()
+    for relative_path in set(before) | set(after):
+        if relative_path == "." or before.get(relative_path) == after.get(relative_path):
+            continue
+        top_level = relative_path.split("/", 1)[0]
+        if top_level == state_db_name or top_level.startswith(f"{state_db_name}-"):
+            surfaces.add("state-database")
+        elif top_level in {"sessions", "archived_sessions"}:
+            surfaces.add("sessions")
+        elif (
+            top_level == "logs_2.sqlite"
+            or top_level.startswith("logs_2.sqlite-")
+            or top_level == "archived_logs"
+        ):
+            surfaces.add("logs")
+        else:
+            surfaces.add(f"unexpected:{top_level}")
+    return surfaces
+
+
+def common_redaction_canaries(
+    temporary_root: Path,
+    codex_home: Path,
+    backup_root: Path,
+) -> tuple[str, ...]:
+    return (
+        FIXTURE_THREAD_ID,
+        FIXTURE_THREAD_TITLE,
+        FIXTURE_THREAD_PREVIEW,
+        str(temporary_root),
+        str(temporary_root.resolve()),
+        str(codex_home),
+        str(codex_home.resolve()),
+        str(backup_root),
+        "/fixture/ChatGPT.app",
+    )
+
+
+def capture_output_snapshot(
+    snapshot_name: str,
+    temporary_root: Path,
+) -> tuple[str, str, tuple[str, ...]]:
+    backup_root = temporary_root / f"backup-{snapshot_name}"
+    module = load_module()
+
+    if snapshot_name == "degraded-contract":
+        codex_home, _status, _candidate_status, private_names = make_unsupported_home(
+            temporary_root, "missing-field"
+        )
+        args = make_args(codex_home, backup_root, "apply")
+        redaction_canaries = (
+            *common_redaction_canaries(temporary_root, codex_home, backup_root),
+            *private_names,
+        )
+    else:
+        codex_home, state_db, rollout = make_supported_home(temporary_root)
+        mode = (
+            snapshot_name
+            if snapshot_name in {"report", "backup-only", "apply", "metadata-only"}
+            else "apply"
+        )
+        args = make_args(codex_home, backup_root, mode)
+        if snapshot_name == "running-app":
+            module.probe_current_processes = lambda inventory: module.ProcessProbe("blocked")
+        elif snapshot_name == "probe-failure":
+            module.probe_current_processes = lambda inventory: module.ProcessProbe("probe_failed")
+        redaction_canaries = (
+            *common_redaction_canaries(temporary_root, codex_home, backup_root),
+            "/private/secret-contract-project",
+            state_db.name,
+            rollout.name,
+        )
+
+    output = run_capture(module, args)
+    return output, normalize_output(output, temporary_root), redaction_canaries
+
+
+def assert_normalized_output_snapshots() -> None:
+    for snapshot_name in OUTPUT_SNAPSHOT_NAMES:
+        captures: list[str] = []
+        for _ in range(2):
+            with tempfile.TemporaryDirectory() as td:
+                raw_output, normalized_output, redaction_canaries = capture_output_snapshot(
+                    snapshot_name, Path(td)
+                )
+                for redaction_canary in redaction_canaries:
+                    assert redaction_canary not in raw_output, (
+                        f"{snapshot_name} disclosed fixture-private output: {redaction_canary!r}"
+                    )
+                captures.append(normalized_output)
+        assert captures[0] == captures[1], f"{snapshot_name} output was nondeterministic"
+        expected = (SNAPSHOT_DIR / f"{snapshot_name}.txt").read_text(encoding="utf-8")
+        assert captures[0] == expected, f"{snapshot_name} output snapshot changed"
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        codex_home, _state_db, _rollout = make_supported_home(root)
+        module = load_module()
+        default_args = make_args(codex_home, root / "unused-default", "report")
+        default_output = run_capture(module, default_args)
+        detailed_args = argparse.Namespace(**vars(default_args))
+        detailed_args.details = True
+        detailed_output = run_capture(load_module(), detailed_args)
+        for redaction_canary in (
+            FIXTURE_THREAD_ID,
+            FIXTURE_THREAD_TITLE,
+            str(codex_home.resolve()),
+        ):
+            assert redaction_canary not in default_output
+            assert redaction_canary in detailed_output
+
+
 def instrument_supported_run(module) -> list[str]:
     events: list[str] = []
     original_connect = module.sqlite_connect
@@ -211,19 +365,39 @@ def instrument_supported_run(module) -> list[str]:
 
 
 def assert_supported_modes() -> None:
-    for mode in ("report", "backup-only", "apply", "metadata-only"):
+    expected_changes_by_mode = {
+        "report": (set(), set()),
+        "backup-only": (set(), {"backup-backup-only"}),
+        "apply": (
+            {"state-database", "sessions", "logs"},
+            {".codex", "backup-apply"},
+        ),
+        "metadata-only": (
+            {"state-database"},
+            {".codex", "backup-metadata-only"},
+        ),
+    }
+    for mode, (
+        expected_home_surfaces,
+        expected_root_changes,
+    ) in expected_changes_by_mode.items():
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             codex_home, state_db, rollout = make_supported_home(root)
             backup_root = root / f"backup-{mode}"
             module = load_module()
             events = instrument_supported_run(module)
+            root_before = snapshot_tree(root)
             before = snapshot_tree(codex_home)
             config_before = (codex_home / "config.toml").read_bytes()
             log_before = (codex_home / "logs_2.sqlite").read_bytes()
             worktree = codex_home / "worktrees" / "fixture-worktree"
             worktree_before = snapshot_tree(worktree)
             output = run_capture(module, make_args(codex_home, backup_root, mode))
+            after = snapshot_tree(codex_home)
+            root_after = snapshot_tree(root)
+            assert changed_home_surfaces(before, after, state_db.name) == expected_home_surfaces
+            assert changed_top_levels(root_before, root_after) == expected_root_changes
 
             assert "store_contract status=supported reason=single-compatible-top-level-state" in output
             assert "migration=40 capabilities=threads," in output
@@ -675,6 +849,7 @@ def assert_same_path_replacement_is_rejected() -> None:
 
 def main() -> int:
     assert_supported_modes()
+    assert_normalized_output_snapshots()
     assert_unsupported_mode_matrix()
     assert_contract_path_disclosure_is_opt_in()
     assert_run_uses_contract_sessions_root()

@@ -1,0 +1,123 @@
+store_contract status=supported reason=single-compatible-top-level-state
+store_contract_candidate_counts total=2 top_level=2 legacy=0
+store_contract_candidate_status_counts compatible=2 lower_version=0 failed_migration=0 missing_field=0 rollout_inconsistent=0 corrupt=0 unknown=0
+store_contract_selected candidate_002 migration=40 capabilities=threads,archive:archived,preview:preview,rollout-contained
+store_contract_candidate candidate_001 scope=top-level role=log status=compatible migration=2 companions=0 capabilities=logs,official-log-v2 missing_fields=none issues=none
+store_contract_candidate candidate_002 scope=top-level role=state status=compatible migration=40 companions=0 capabilities=threads,archive:archived,preview:preview,rollout-contained missing_fields=none issues=none
+log_store_contract status=supported reason=single-compatible-top-level-log
+log_store_contract_selected candidate_001 migration=2 companions=0
+runtime_contract writer_identity=complete bundles=1 clis=0
+runtime_bundle bundle_001 accepted=true identity_complete=true version=26.7.12 issue=none
+process_probe clear
+backed_up .codex-global-state.json
+backed_up config.toml
+backed_up history.jsonl
+pre_mutation_refresh
+store_contract status=supported reason=single-compatible-top-level-state
+store_contract_candidate_counts total=2 top_level=2 legacy=0
+store_contract_candidate_status_counts compatible=2 lower_version=0 failed_migration=0 missing_field=0 rollout_inconsistent=0 corrupt=0 unknown=0
+store_contract_selected candidate_002 migration=40 capabilities=threads,archive:archived,preview:preview,rollout-contained
+store_contract_candidate candidate_001 scope=top-level role=log status=compatible migration=2 companions=0 capabilities=logs,official-log-v2 missing_fields=none issues=none
+store_contract_candidate candidate_002 scope=top-level role=state status=compatible migration=40 companions=0 capabilities=threads,archive:archived,preview:preview,rollout-contained missing_fields=none issues=none
+log_store_contract status=supported reason=single-compatible-top-level-log
+log_store_contract_selected candidate_001 migration=2 companions=0
+runtime_contract writer_identity=complete bundles=1 clis=0
+runtime_bundle bundle_001 accepted=true identity_complete=true version=26.7.12 issue=none
+pre_mutation_process_gate
+process_probe clear
+requested_mode apply
+effective_mode apply
+mode_safety backup_first=true archive_only=true permanent_delete=false
+pre_normalize_sqlite_paths_refresh
+store_contract status=supported reason=single-compatible-top-level-state
+store_contract_candidate_counts total=2 top_level=2 legacy=0
+store_contract_candidate_status_counts compatible=2 lower_version=0 failed_migration=0 missing_field=0 rollout_inconsistent=0 corrupt=0 unknown=0
+store_contract_selected candidate_002 migration=40 capabilities=threads,archive:archived,preview:preview,rollout-contained
+store_contract_candidate candidate_001 scope=top-level role=log status=compatible migration=2 companions=0 capabilities=logs,official-log-v2 missing_fields=none issues=none
+store_contract_candidate candidate_002 scope=top-level role=state status=compatible migration=40 companions=0 capabilities=threads,archive:archived,preview:preview,rollout-contained missing_fields=none issues=none
+log_store_contract status=supported reason=single-compatible-top-level-log
+log_store_contract_selected candidate_001 migration=2 companions=0
+runtime_contract writer_identity=complete bundles=1 clis=0
+runtime_bundle bundle_001 accepted=true identity_complete=true version=26.7.12 issue=none
+pre_normalize_sqlite_paths_process_gate
+process_probe clear
+extended_paths 0
+thread_active_rows 1
+thread_title_chars 14
+thread_preview_source preview
+thread_preview_chars 15
+thread_max_title_chars 14
+thread_max_preview_chars 15
+thread_titles_over_limit 1
+thread_preview_over_limit 1
+thread_preview_over_10k 0
+pre_metadata_repair_refresh
+store_contract status=supported reason=single-compatible-top-level-state
+store_contract_candidate_counts total=2 top_level=2 legacy=0
+store_contract_candidate_status_counts compatible=2 lower_version=0 failed_migration=0 missing_field=0 rollout_inconsistent=0 corrupt=0 unknown=0
+store_contract_selected candidate_002 migration=40 capabilities=threads,archive:archived,preview:preview,rollout-contained
+store_contract_candidate candidate_001 scope=top-level role=log status=compatible migration=2 companions=0 capabilities=logs,official-log-v2 missing_fields=none issues=none
+store_contract_candidate candidate_002 scope=top-level role=state status=compatible migration=40 companions=0 capabilities=threads,archive:archived,preview:preview,rollout-contained missing_fields=none issues=none
+log_store_contract status=supported reason=single-compatible-top-level-log
+log_store_contract_selected candidate_001 migration=2 companions=0
+runtime_contract writer_identity=complete bundles=1 clis=0
+runtime_bundle bundle_001 accepted=true identity_complete=true version=26.7.12 issue=none
+pre_metadata_repair_process_gate
+process_probe clear
+thread_metadata_repair_candidates 1
+thread_metadata_repair_candidate thread_001 title_delta=6 preview_delta=7
+thread_metadata_restore_script created
+thread_metadata_repair applied
+thread_metadata_repair_manifest created
+pre_old_session_archive_refresh
+store_contract status=supported reason=single-compatible-top-level-state
+store_contract_candidate_counts total=2 top_level=2 legacy=0
+store_contract_candidate_status_counts compatible=2 lower_version=0 failed_migration=0 missing_field=0 rollout_inconsistent=0 corrupt=0 unknown=0
+store_contract_selected candidate_002 migration=40 capabilities=threads,archive:archived,preview:preview,rollout-contained
+store_contract_candidate candidate_001 scope=top-level role=log status=compatible migration=2 companions=0 capabilities=logs,official-log-v2 missing_fields=none issues=none
+store_contract_candidate candidate_002 scope=top-level role=state status=compatible migration=40 companions=0 capabilities=threads,archive:archived,preview:preview,rollout-contained missing_fields=none issues=none
+log_store_contract status=supported reason=single-compatible-top-level-log
+log_store_contract_selected candidate_001 migration=2 companions=0
+runtime_contract writer_identity=complete bundles=1 clis=0
+runtime_bundle bundle_001 accepted=true identity_complete=true version=26.7.12 issue=none
+pre_old_session_archive_process_gate
+process_probe clear
+old_session_candidates 1
+old_session_candidate_gb 0.000
+large_session_mb 0.0 session_001
+session_restore_script created
+archived_sessions_root created
+archived_sessions_manifest created
+pre_sqlite_maintenance_refresh
+store_contract status=supported reason=single-compatible-top-level-state
+store_contract_candidate_counts total=2 top_level=2 legacy=0
+store_contract_candidate_status_counts compatible=2 lower_version=0 failed_migration=0 missing_field=0 rollout_inconsistent=0 corrupt=0 unknown=0
+store_contract_selected candidate_002 migration=40 capabilities=threads,archive:archived,preview:preview,rollout-contained
+store_contract_candidate candidate_001 scope=top-level role=log status=compatible migration=2 companions=0 capabilities=logs,official-log-v2 missing_fields=none issues=none
+store_contract_candidate candidate_002 scope=top-level role=state status=compatible migration=40 companions=0 capabilities=threads,archive:archived,preview:preview,rollout-contained missing_fields=none issues=none
+log_store_contract status=supported reason=single-compatible-top-level-log
+log_store_contract_selected candidate_001 migration=2 companions=0
+runtime_contract writer_identity=complete bundles=1 clis=0
+runtime_bundle bundle_001 accepted=true identity_complete=true version=26.7.12 issue=none
+pre_sqlite_maintenance_process_gate
+process_probe clear
+pre_log_rotation_refresh
+store_contract status=supported reason=single-compatible-top-level-state
+store_contract_candidate_counts total=2 top_level=2 legacy=0
+store_contract_candidate_status_counts compatible=2 lower_version=0 failed_migration=0 missing_field=0 rollout_inconsistent=0 corrupt=0 unknown=0
+store_contract_selected candidate_002 migration=40 capabilities=threads,archive:archived,preview:preview,rollout-contained
+store_contract_candidate candidate_001 scope=top-level role=log status=compatible migration=2 companions=0 capabilities=logs,official-log-v2 missing_fields=none issues=none
+store_contract_candidate candidate_002 scope=top-level role=state status=compatible migration=40 companions=0 capabilities=threads,archive:archived,preview:preview,rollout-contained missing_fields=none issues=none
+log_store_contract status=supported reason=single-compatible-top-level-log
+log_store_contract_selected candidate_001 migration=2 companions=0
+runtime_contract writer_identity=complete bundles=1 clis=0
+runtime_bundle bundle_001 accepted=true identity_complete=true version=26.7.12 issue=none
+pre_log_rotation_process_gate
+process_probe clear
+logs_mb 0.0
+logs_archive_root created
+size_sessions_gb 0.000
+size_archived_sessions_gb 0.000
+size_archived_logs_gb 0.000
+top_node_processes stubbed
+done
