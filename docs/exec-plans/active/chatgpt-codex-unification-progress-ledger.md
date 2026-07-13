@@ -5,7 +5,7 @@ Progress report for orchestrate-loop execution of [the modernization plan](2026-
 Branch:
 
 - `feature/chatgpt-codex-maintenance-modernization`, created from `archive-malformed-local-tasks`
-- Last updated: `2026-07-13T05:45:39Z`
+- Last updated: `2026-07-13T08:43:52Z`
 
 ## Autonomy boundaries
 
@@ -32,7 +32,7 @@ Branch:
 | WI-01 | Canonical baseline reconciliation | COMPLETE | PASSED (`t1-556908`) | PASSED (`t1-453907`) | `6a0e0db` |
 | WI-02 | Contract and unified runtime discovery | COMPLETE | PASSED (`review-wi-02-4AFE15`) | PASSED (`wi-02-refactor-gate-524921`) | `fe39451` |
 | WI-03 | Feature migration and evidence gates | COMPLETE | PASSED (`review-wi-03a-797586`, `review-wi-03b-deletion-41C6D9`, `refactor-wi-03b-919F5D`, `review-wi-03d-B04A50`, `untitled-chat-1F9D9E`, `untitled-chat-47FF64`, `untitled-chat-4D061D`) | PASSED (`untitled-chat-4F4DBC`/`refactor-wi-03a-docs-A9C7CE`, `refactor-wi-03b-2CDF25`, `untitled-chat-B7986F`, `untitled-chat-1766B5`, `untitled-chat-BF8A69`, `untitled-chat-62B901`, `untitled-chat-6609CD`) | `e0027ef`, `ae68033`, `24d7cef`, `a30a832`, `955be81`, `7d87622`, `11b4282` |
-| WI-04 | Recovery and verification harness | PENDING | PENDING | PENDING | |
+| WI-04 | Recovery and verification harness | IN PROGRESS | PENDING | PENDING | `227f24e` |
 | WI-05 | Documentation, CI, and deployment parity | PENDING | PENDING | PENDING | |
 
 ## WI-01: Canonical baseline reconciliation
@@ -89,12 +89,12 @@ Branch:
 - **Done when:** Schema-drift and fault fixtures cover the plan's matrix; output snapshots remain pseudonymous; before/after assertions prove each mode changes only permitted state; interruptions leave usable restoration evidence.
 - **Key files:** `scripts/keep_codex_fast.py`, focused tests and fixtures under `tests/`, plan and ledger.
 - **Dependencies:** WI-03.
-- **Implementation:** Pending.
-- **Verification:** Pending.
-- **Review gate:** Pending.
-- **Refactor gate:** Pending.
-- **Commits:** Pending.
-- **Issues and action items:** None recorded.
+- **Implementation:** WI-04A delivered the contract-identified restore cutover. Session-archive and metadata-repair manifests now record operation kind, per-item completion state, and the full source contract identity; both originating mutations run per-item `BEGIN IMMEDIATE` with exact selected-state revalidation, durable two-state journals (fsynced prepared record and parent directory before the mutation, fsynced completed record after commit), compare-and-swap updates requiring exactly one row, and same-device atomic renames with dual parent-directory fsync and incremental fsynced ancestor creation. Generated restore helpers embed the discovered contract identity as their trust anchor, validate a WAL-aware family snapshot read-only, recompute target capabilities with discovery parity, confine every manifest path against symlink and traversal escapes, revalidate rows and filesystem state under their own write transaction with nullable-exact CAS, converge idempotently across all crash windows, and refuse incompatible targets without writes; the legacy-manifest fallback is removed. Mutation-column selection derives once from the contract's affinity-qualified capabilities, and the state fingerprint now includes migration, tables, and capabilities. All seven test suites are hermetic behind shared live-CLI/subprocess tripwires. The approved refactors decomposed the generated prelude and session body into lifecycle renderers with byte-identical output, introduced `DurableManifestJournal` (record state and durable writes only; transactions stay with the mutation owners), and extracted the recovery harness into `tests/recovery_fixtures.py` and the new standalone seventh entry point `tests/restore_contract_test.py`, with `tests/test_support.py` owning shared loader/tripwire mechanics.
+- **Verification:** WI-04A passed all seven test entry points, an 11-module no-bytecode compile, the CI safety scan, byte-identical generated-helper comparisons across both refactor rounds (SHA-256 verified), a generated-diff allowlist review, refusal-literal inventories (12/12 metadata, 18/18 sessions), kill-point convergence, fsync-ordering instrumentation, injected drift/deletion/symlink/device-mismatch fixtures, and the ten-path scope guard.
+- **Review gate:** WI-04A review ran in RepoPrompt oracle chat `untitled-chat-241B5B` and PASSED after eleven passes. The loop fixed, in order: journal ordering that persisted manifests after database updates (P0), missing capability/schema validation, writable validation connections, missing restore preflight/rollback, missing parent-directory fsync (P0), WAL-blind immutable validation, discovery-parity gaps, restore-helper availability, non-idempotent recovery, manifest path confinement, manifest trust anchoring, metadata row-state classification, write-time CAS binding, archival/restore symlink inconsistency, nested destination symlinks, originating-mutation CAS, non-atomic cross-device moves, write-boundary filesystem revalidation, companion-symlink handling, archive-ancestor durability (P0), nullable metadata and archive-marker semantics, affinity-qualified column selection, and a contract-refresh race. Accepted residual risks: strict device/inode identity refuses restores after atomic file replacement (decided policy), and recovery assumes quiescent local state against non-Codex writers. The overall WI-04 review gate for the remaining units stays pending.
+- **Refactor gate:** WI-04A refactor analysis ran in separate RepoPrompt oracle chat `untitled-chat-268A7B`; two rounds of material opportunities were planned through plan-mode oracle exports before edits and implemented (prelude/session-body lifecycle renderers, `DurableManifestJournal`, recovery-harness extraction, shared test support, and loader consolidation), with same-chat re-analyses converging after a final cosmetic cleanup. The overall WI-04 refactor gate for the remaining units stays pending.
+- **Commits:** `227f24ef9989bfcc6924f67dca62c4250c314096`: `feat: bind recovery manifests to store contract` (WI-04A).
+- **Issues and action items:** WI-05 must add `python tests/restore_contract_test.py` to CI so every entry point is enforced; until then the seventh suite runs manually. WI-04B owns the remaining fault/schema fixture matrix; WI-04C owns normalized mode snapshots and privacy assertions.
 
 ## WI-05: Documentation, CI, and deployment parity
 
@@ -111,4 +111,4 @@ Branch:
 
 ## Current position
 
-WI-03 is complete: all evidence-gate dispositions are implemented and committed. WI-04, the recovery and verification harness, is next. The installed copy remains untouched until WI-05.
+WI-04A has landed. WI-04B, the fault/schema matrix, is next. The installed copy remains untouched until WI-05.
