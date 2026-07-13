@@ -118,11 +118,26 @@ An investigation gate closes from one or more of:
 
 - sanitized read-only evidence from the current installation;
 - maintained openai/codex source or official product documentation;
+- official openai/codex issue reports, solely to establish behavioral ownership and continuity value, never mutation formats, lifecycle semantics, or inactivity heuristics;
 - a controlled temporary-home fixture or replay that proves the behavior and safety boundary.
 
 A gate that remains inconclusive is deleted under the hard-cutover policy. Deletion includes the flag, implementation, tests, SKILL.md guidance, and README copy as one isolated change. Because future upstream pulls remain plausible, feature deletions land after the reconciled baseline and as isolated commits.
 
 Windows extended-path reporting, normalization, and Windows-only process matching are deleted now. The maintained target is MP’s current macOS installation, and no current Windows validation environment is in scope.
+
+### Evidence-gate decisions (July 12, 2026)
+
+Current reports in the official `openai/codex` issue tracker establish that `session_index.jsonl`, `.codex-global-state.json`, its top-level `pinned-thread-ids` field, project/workspace metadata, and Codex-managed `~/.codex/worktrees` remain active product state. Those reports describe current behavior. They aren't maintained source or a mutation-format and lifecycle contract. This evidence supports continuity backups and neutral inventory. It doesn't support synthetic index records, broken-task classification, configuration rewrites, or worktree inactivity judgments.
+
+The remaining gates close as follows:
+
+- **Session-index title writes: delete.** Current evidence confirms that the file remains relevant, but no maintained source, official documentation, or controlled replay proves that the skill's custom `{id, thread_name, updated_at}` append is a supported update operation. Retain `session_index.jsonl` in continuity backups.
+- **Malformed-task reporting and archival: delete.** No post-unification source/log correlation validates the no-user-event plus root-or-temporary-cwd predicate as a product contract. Controlled fixtures also select a user-content rollout when `has_user_event` is null, miss `/private/tmp`, and fail open when pin JSON is malformed. Remove the report, archive mode, flags, tests, and user guidance together; neutral thread reporting remains available through validated state capabilities.
+- **Configuration pruning: delete.** Project/workspace metadata remains current, but string-sliced `config.toml` rewrites have no proven parse, reload, concurrency, or ownership contract. Configuration pruning remains deleted in every case. Neutral configuration reporting follows the **Reporting ownership gate**.
+- **Worktree reporting and movement: delete/adapt.** `~/.codex/worktrees` remains Codex-managed, but directory modification time isn't evidence of inactivity and no current lifecycle or restore contract validates movement. Worktree movement remains deleted in every case. Neutral worktree reporting follows the **Reporting ownership gate**.
+- **Reporting ownership gate.** Neutral configuration reporting survives only when the discovered supported contract proves ownership of the exact configuration source. Neutral worktree reporting survives only when that contract proves ownership of the exact worktree root. If the applicable ownership can't be proven, the corresponding neutral report is removed by default. Configuration pruning and worktree movement are deleted in every case.
+- **Pin protection: keep and fail closed.** A sanitized, exact-key read confirms that the current top-level pin source is a list named `pinned-thread-ids`. Immediately before mutation, session archival must re-read the pin source and stop when the file is missing, malformed, the field has the wrong type, or the pin source changed after selection.
+- **Backup inventory: retain continuity data, omit derived state.** Back up the contract-selected state database, `.codex-global-state.json`, `config.toml`, `history.jsonl`, `session_index.jsonl`, and user-authored `memories`, `skills`, `rules`, `plugins`, and `automations`. Continue excluding credentials. Omit derived or machine-identity entries (`installation_id`, `models_cache.json`, and `version.json`) because no recovery need justifies copying them.
 
 ### Canonical-source reconciliation
 
@@ -130,7 +145,7 @@ Before modernization:
 
 1. Record fork HEAD, remotes, branch, dirty files, and deployed-copy hashes.
 2. Classify each difference as committed fork behavior, intentional working-tree behavior, deployed-only behavior, deployment-only material, or obsolete conflict.
-3. Preserve version reporting, preview-column selection, routing triage, malformed-task support, and the deployed-only metadata-repair-only mode in the fork.
+3. Preserve version reporting, preview-column selection, routing triage, Malformed-task reporting and archival, and the deployed-only metadata-repair-only mode in the fork.
 4. Resolve overlapping edits by behavior and tests rather than preferring one file wholesale.
 5. Run the combined pre-modernization suite and record a clean baseline commit.
 6. Stop editing the installed skill independently.
@@ -164,7 +179,7 @@ All unlisted safety invariants retain current behavior. Credentials stay exclude
 | --- | --- | --- |
 | Default report and details modes | Keep/adapt | Remain write-free and pseudonymous by default; add contract status and legacy-store classification. |
 | Backup-only and backup destination | Adapt | Back up only a proven authoritative database plus confirmed non-credential continuity files. Skip ambiguous database backup and report why. |
-| Backup inventory | Investigate | Compare every current entry with unified-app ownership. Keep confirmed continuity data; delete obsolete entries; never add credentials. Inconclusive entries are omitted. |
+| Backup inventory | Keep/adapt | Back up the contract-selected state database, current non-credential continuity files, and user-authored extensions. Omit machine identity and derived cache/version files. |
 | Global and explicit CLI version reports | Keep | Continue PATH and operator-override detection. |
 | Desktop bundle version report | Replace | Discover ChatGPT/Codex bundles and embedded executables; remove the fixed Codex.app path. |
 | Running-app block and wait-for-exit | Replace | Use the process boundary above. Probe failure blocks mutation; waiting requires a successful probe. |
@@ -174,22 +189,22 @@ All unlisted safety invariants retain current behavior. Credentials stay exclude
 | Schema-probing helpers | Adapt | Preserve them inside the supported-contract adapter and feature requirement checks. |
 | Windows extended paths and Windows-only processes | Delete | Remove reporting, normalization, tests, and docs because the maintained target is current macOS. |
 | Thread metadata-bloat report | Keep | Preserve totals, limits, maxima, preview source, and pseudonymous candidates. |
-| Preview-column selection | Adapt | Use the field declared by the supported contract; never mutate an unvalidated variant. |
+| Preview-column selection | Adapt | Use the field declared by the supported contract; never mutate an unsupported schema variant. |
 | Metadata repair, manifest, and restore | Keep/adapt | Remain explicit, backup-first, transcript-preserving, contract-recorded, and schema-refusing on restore mismatch. |
-| session_index.jsonl title append | Investigate | Keep only if maintained source or a controlled replay proves the unified app consumes it. Delete on inconclusive evidence. |
+| Session-index title writes | Delete | Remove the custom writes. `session_index.jsonl` remains backup-only continuity data because current evidence doesn't prove the write schema or update semantics. |
 | Metadata-repair-only mode | Adapt | Preserve the deployed-only capability; require apply plus metadata repair and suppress every unrelated maintenance path. |
 | Old-session reporting and archival | Keep/adapt | Use the authoritative state and validated sessions root; preserve age policy, handoffs, pins, manifests, and restore. |
-| Pin source | Investigate | Confirm the unified app’s current pin ownership. If unproven, block archival rather than archive without pin protection. |
-| Malformed local-task report and archive | Investigate | Require post-unification rows plus source/log correlation showing the predicate still identifies synthetic failures. Delete the feature atomically if inconclusive. |
-| Root/temp cwd predicates | Investigate | Keep only as part of a validated malformed-task contract; never treat them as standalone proof. |
-| Config project reporting and pruning | Investigate | Confirm current ownership of projects blocks and parse/reload semantics. Delete mutation on inconclusive evidence. |
-| Worktree reporting and movement | Investigate | Confirm unified-app ownership and a valid inactivity signal stronger than mtime when available. Delete movement on inconclusive evidence. |
+| Pin protection | Keep/adapt | Retained session archival follows the **Pin protection** rule. |
+| Malformed-task reporting and archival | Delete | Post-unification evidence doesn't validate the synthetic-failure predicate. Remove reporting and archival atomically. |
+| Root/temp cwd predicates | Delete | Remove these unsupported malformed-task signals with the feature. |
+| Configuration pruning | Adapt/delete | Configuration pruning remains deleted; neutral configuration reporting follows the **Reporting ownership gate**. |
+| Worktree reporting and movement | Adapt/delete | Worktree movement remains deleted; neutral inventory and size reporting follows the **Reporting ownership gate**. |
 | Log-size reporting and rotation | Keep/adapt | Report the authoritative family including companions; rotate only when the app is closed and authority is proven. |
 | Aggregate directory sizes | Adapt | Separate active, archived, legacy, and unknown roots rather than combining them. |
 | Top Node/dev process report | Keep | Diagnostic only; report unusually large actionable processes and never kill. |
 | Desktop routing-failure guidance | Adapt | Use ChatGPT/Codex names and discovered versions while preserving that live routing regressions are not cleanup targets. |
 | SQLite integrity and archive-flag triage | Keep | Remain read-only diagnostic guidance. |
-| Config pruning path rewrite | Investigate | If retained, parse and validate before replacement; otherwise remove the mutation path. |
+| Configuration pruning path rewrite | Delete | Remove the rewrite with configuration pruning; no safe parse, reload, concurrency, or ownership contract supports replacement. |
 | Archive/restore manifests | Adapt | Add contract identity, operation kind, and per-item completion state. |
 | WAL checkpoint and optimize | Adapt | Run only after successful mutation and commit on the authoritative state. |
 | Broad exception swallowing in safety probes | Delete | Replace with explicit success/error results so uncertainty blocks mutation. |
@@ -205,7 +220,7 @@ All unlisted safety invariants retain current behavior. Credentials stay exclude
 **Done when:**
 
 - every differing file has a recorded disposition;
-- version probing, preview selection, routing triage, malformed-task support, and metadata-repair-only exist in the fork;
+- version probing, preview selection, routing triage, Malformed-task reporting and archival, and metadata-repair-only exist in the fork;
 - the deployed-only test passes from the fork;
 - the full pre-modernization suite passes without reading the installed copy;
 - a clean baseline commit and deployed-copy hash inventory are recorded.
@@ -272,16 +287,19 @@ All unlisted safety invariants retain current behavior. Credentials stay exclude
 
 **Size:** Medium.
 
-### Work item 5: Route retained features and close remaining evidence gates
+### Work item 5: Route retained features and apply recorded dispositions
 
-**Goal:** Make every report, backup, mutation, and restore path consume the supported contract, then remove failed legacy features atomically.
+**Goal:** Make every retained report, backup, mutation, and restore path consume the supported contract, then apply the recorded feature dispositions atomically.
 
 **Done when:**
 
-- backup, metadata, sessions, malformed-task handling if retained, config/worktrees if retained, logs, manifests, checkpoints, and restore use the contract-selected resources;
+- backup, metadata, sessions, retained configuration and worktree reporting, logs, manifests, checkpoints, and restore use the contract-selected resources;
 - each feature declares and tests its required capabilities;
-- source or controlled fixtures close session-index, malformed-task, config, worktree, pin, and backup-list gates;
-- inconclusive features are removed across flags, implementation, tests, SKILL.md, and README in isolated changes;
+- **Session-index title writes** and **Malformed-task reporting and archival** are removed across flags, implementation, tests, SKILL.md, and README in isolated changes;
+- the recorded backup inventory is applied;
+- retained session archival and controlled fixtures satisfy the **Pin protection** rule;
+- configuration pruning and worktree movement are deleted, and neutral configuration and worktree reporting follows the **Reporting ownership gate**;
+- controlled fixtures verify the recorded dispositions and their safety boundaries;
 - paths outside the validated sessions root are never moved.
 
 **Key files:** scripts/keep_codex_fast.py, tests/, SKILL.md, README.md.
@@ -408,12 +426,7 @@ Success requires agreement on installation/version facts, blocking of discovered
 
 ## Open questions
 
-No more user decisions are needed. These bounded evidence gates remain open; an inconclusive result deletes the feature:
-
-1. Does the unified app still consume session_index.jsonl for thread naming?
-2. Do post-unification malformed-task rows and logs validate the current no-user/root-or-temp predicate?
-3. Does the unified app still own projects blocks, the current pin source, and ~/.codex/worktrees with semantics safe enough for pruning or movement?
-4. Which non-credential backup entries are still continuity-critical under the unified app?
+No user decisions or evidence gates remain open. Code changes must apply each July 12 disposition as one unit. Controlled fixtures must prove the **Pin protection** rule.
 
 ## References
 
@@ -430,3 +443,7 @@ No more user decisions are needed. These bounded evidence gates remain open; an 
 - [OpenAI Codex releases](https://github.com/openai/codex/releases)
 - [OpenAI Codex log migrations](https://github.com/openai/codex/tree/main/codex-rs/state/logs_migrations)
 - [OpenAI Codex log runtime](https://github.com/openai/codex/blob/main/codex-rs/state/src/runtime/logs.rs)
+- [Session-index regeneration report](https://github.com/openai/codex/issues/28068)
+- [Pinned-thread synchronization report](https://github.com/openai/codex/issues/25204)
+- [Global-state project and history recovery report](https://github.com/openai/codex/issues/19615)
+- [Codex-managed worktree report](https://github.com/openai/codex/issues/10599)
