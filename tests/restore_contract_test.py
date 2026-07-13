@@ -2105,6 +2105,204 @@ def assert_session_restore_rolls_back_second_move_failure(module) -> None:
             assert not Path(record["from"]).exists()
 
 
+def assert_originating_session_fault_matrix_preserves_recovery(module) -> None:
+    scenarios = ("move", "update", "commit", "interrupt")
+    for scenario in scenarios:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            paths = make_fake_home(root)
+            old_timestamp = int(time.time()) - 60 * 60 * 24 * 60
+            large_rollout = (
+                paths["codex_home"] / "sessions" / "2025" / "01" / "large.jsonl"
+            )
+            small_rollout = (
+                paths["codex_home"] / "sessions" / "2025" / "01" / "small.jsonl"
+            )
+            large_rollout.parent.mkdir(parents=True, exist_ok=True)
+            large_rollout.write_bytes(b"L" * 128)
+            small_rollout.write_bytes(b"S")
+            setup = sqlite3.connect(paths["state_db"])
+            setup.executemany(
+                "insert into threads values (?,?,?,?,?,?,?,?,?)",
+                (
+                    (
+                        "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+                        "large",
+                        "large preview",
+                        "large preview",
+                        str(large_rollout),
+                        str(root),
+                        old_timestamp,
+                        None,
+                        0,
+                    ),
+                    (
+                        "cccccccc-cccc-cccc-cccc-cccccccccccc",
+                        "small",
+                        "small preview",
+                        "small preview",
+                        str(small_rollout),
+                        str(root),
+                        old_timestamp,
+                        None,
+                        0,
+                    ),
+                ),
+            )
+            setup.commit()
+            setup.close()
+
+            class FaultConnection(sqlite3.Connection):
+                commit_count = 0
+
+                def commit(self):
+                    self.commit_count += 1
+                    if scenario == "commit" and self.commit_count == 2:
+                        raise OSError("injected commit failure")
+                    return super().commit()
+
+            conn = sqlite3.connect(paths["state_db"], factory=FaultConnection)
+            selected_pins = module.load_pinned_thread_ids(paths["codex_home"])
+            contract = module.discover_store_contract(paths["codex_home"])
+            mutation_columns = module.state_mutation_columns(contract)
+            candidates = module.active_session_candidates(
+                conn,
+                selected_pins.pinned_thread_ids,
+                paths["codex_home"] / "sessions",
+                10,
+                mutation_columns,
+            )
+            assert [candidate.size for candidate in candidates] == [128, 16, 1]
+            completed_candidate, failed_candidate, not_attempted_candidate = candidates
+            untouched_before = (
+                not_attempted_candidate.source.lstat(),
+                not_attempted_candidate.source.read_bytes(),
+                conn.execute(
+                    "select rollout_path, archived, archived_at from threads where id=?",
+                    (not_attempted_candidate.thread_id,),
+                ).fetchone(),
+            )
+            backup = root / f"backup-session-{scenario}"
+            backup.mkdir()
+            original_replace = module.os.replace
+            original_archive_thread_row = module.archive_thread_row
+
+            def fail_second_move(source, destination):
+                if Path(source) == failed_candidate.source:
+                    if scenario == "interrupt":
+                        raise KeyboardInterrupt
+                    if scenario == "move":
+                        raise OSError("injected move failure")
+                return original_replace(source, destination)
+
+            def fail_second_update(*args, **kwargs):
+                if (
+                    scenario == "update"
+                    and kwargs["candidate"].thread_id == failed_candidate.thread_id
+                ):
+                    raise OSError("injected update failure")
+                return original_archive_thread_row(*args, **kwargs)
+
+            module.os.replace = fail_second_move
+            module.archive_thread_row = fail_second_update
+            caught = None
+            try:
+                module.archive_sessions(
+                    conn,
+                    candidates,
+                    selected_pins,
+                    paths["codex_home"],
+                    paths["state_db"],
+                    backup,
+                    contract,
+                    mutation_columns,
+                    "fault-matrix",
+                    True,
+                    False,
+                )
+            except BaseException as exc:
+                caught = exc
+            finally:
+                module.os.replace = original_replace
+                module.archive_thread_row = original_archive_thread_row
+
+            if scenario == "interrupt":
+                assert isinstance(caught, KeyboardInterrupt)
+            else:
+                assert isinstance(caught, OSError)
+                assert str(caught) == f"injected {scenario} failure"
+
+            manifest = backup / "moved-sessions.jsonl"
+            restore = backup / "restore-sessions.py"
+            records = [
+                json.loads(line)
+                for line in manifest.read_text(encoding="utf-8").splitlines()
+                if line
+            ]
+            assert [record["completion_state"] for record in records] == [
+                "completed",
+                "prepared",
+            ]
+            assert [record["thread_id"] for record in records] == [
+                completed_candidate.thread_id,
+                failed_candidate.thread_id,
+            ]
+            rows = {
+                row[0]: row[1:]
+                for row in conn.execute(
+                    "select id, rollout_path, archived, archived_at from threads"
+                ).fetchall()
+            }
+            conn.close()
+            assert rows[completed_candidate.thread_id] == (
+                records[0]["to"],
+                1,
+                records[0]["new_archived_at"],
+            )
+            assert rows[failed_candidate.thread_id] == (
+                str(failed_candidate.source),
+                0,
+                None,
+            )
+            untouched_after = (
+                not_attempted_candidate.source.lstat(),
+                not_attempted_candidate.source.read_bytes(),
+                rows[not_attempted_candidate.thread_id],
+            )
+            assert (
+                untouched_after[0].st_mode,
+                untouched_after[0].st_mtime_ns,
+                untouched_after[0].st_ino,
+                untouched_after[1:],
+            ) == (
+                untouched_before[0].st_mode,
+                untouched_before[0].st_mtime_ns,
+                untouched_before[0].st_ino,
+                untouched_before[1:],
+            )
+            assert not completed_candidate.source.exists()
+            assert failed_candidate.source.is_file()
+            assert not_attempted_candidate.source.is_file()
+
+            assert restore.is_file()
+            assert execute_restore_for_reason(restore) is None
+            final = sqlite3.connect(paths["state_db"])
+            final_rows = {
+                row[0]: row[1:]
+                for row in final.execute(
+                    "select id, rollout_path, archived, archived_at from threads"
+                ).fetchall()
+            }
+            final.close()
+            for candidate in candidates:
+                assert candidate.source.is_file()
+                assert final_rows[candidate.thread_id] == (
+                    str(candidate.source),
+                    0,
+                    None,
+                )
+
+
 def assert_transaction_ownership_is_explicit(module) -> None:
     run_source = inspect.getsource(module.run)
     metadata_segment = run_source.split("repair_thread_metadata_bloat(", 1)[1].split(
@@ -2154,6 +2352,7 @@ def main() -> int:
     assert_generated_restore_rejects_symlinked_sqlite_companions(module)
     assert_readonly_refusal_preserves_sqlite_families(module)
     assert_session_restore_rolls_back_second_move_failure(module)
+    assert_originating_session_fault_matrix_preserves_recovery(module)
     assert_transaction_ownership_is_explicit(module)
     print("restore contract tests passed")
     return 0
