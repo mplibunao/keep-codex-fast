@@ -178,14 +178,6 @@ def make_supported_home(root: Path) -> tuple[Path, Path, Path]:
     )
     state_db = codex_home / "private-authoritative-state.db"
     fixtures.make_state_store(state_db, rollout_path=rollout)
-    conn = sqlite3.connect(state_db)
-    try:
-        conn.execute("alter table threads add column cwd text")
-        conn.execute("alter table threads add column has_user_event integer")
-        conn.execute("update threads set cwd='/', has_user_event=0")
-        conn.commit()
-    finally:
-        conn.close()
     return codex_home, state_db, rollout
 
 
@@ -205,7 +197,6 @@ def make_args(codex_home: Path, backup_root: Path, mode: str) -> argparse.Namesp
         thread_preview_limit=8,
         repair_thread_metadata_bloat=metadata_only or mode == "apply",
         metadata_repair_only=metadata_only,
-        archive_malformed_local_tasks=False,
     )
 
 
@@ -319,7 +310,6 @@ def assert_supported_modes() -> None:
                 assert module.discover_store_contract(codex_home).status == "supported"
             else:
                 assert "effective_mode apply" in output
-                assert "malformed_local_task_candidates 1" in output
                 assert (backup_root / state_db.name).is_file()
                 assert "backup" in events and "sqlite-rw" in events
                 assert events.index("backup") < events.index("sqlite-rw")
@@ -345,8 +335,6 @@ def assert_supported_modes() -> None:
                     encoding="utf-8"
                 )
                 assert not (backup_root / "restore-sessions.py").exists()
-                assert not (backup_root / "restore-malformed-local-tasks.py").exists()
-                assert not (backup_root / "moved-malformed-local-tasks.jsonl").exists()
                 assert not (backup_root / "moved-worktrees.jsonl").exists()
                 assert not (codex_home / "archived_sessions").exists()
                 assert not (codex_home / "archived_worktrees").exists()
@@ -438,8 +426,6 @@ def install_unsupported_tripwires(module) -> dict[str, list[bool]]:
     module.normalize_sqlite_paths = forbidden
     module.report_thread_metadata_bloat = forbidden
     module.repair_thread_metadata_bloat = forbidden
-    module.malformed_local_task_candidates = forbidden
-    module.archive_malformed_local_tasks = forbidden
     module.active_session_candidates = forbidden
     module.archive_sessions = forbidden
 
@@ -558,24 +544,16 @@ def assert_run_uses_contract_sessions_root() -> None:
                 sessions_root=alternate_sessions_root,
             )
 
-        def malformed_candidates(conn, home: Path, sessions_root: Path):
-            observed["malformed"] = sessions_root
-            return []
-
         def session_candidates(conn, home: Path, sessions_root: Path, days: int):
             observed["sessions"] = sessions_root
             return []
 
         module.discover_store_contract = alternate_contract
-        module.malformed_local_task_candidates = malformed_candidates
         module.active_session_candidates = session_candidates
         output = run_capture(module, make_args(codex_home, backup_root, "report"))
 
         assert "store_contract status=supported" in output
-        assert observed == {
-            "malformed": alternate_sessions_root,
-            "sessions": alternate_sessions_root,
-        }
+        assert observed == {"sessions": alternate_sessions_root}
         assert str(alternate_sessions_root) not in output
         assert not backup_root.exists()
 

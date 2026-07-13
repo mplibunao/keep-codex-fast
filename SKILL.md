@@ -33,8 +33,7 @@ The supported workflows are:
 - Inspect: report-only, no writes.
 - Maintain: normal `--apply`; backs up, archives old sessions, moves stale worktrees, rotates logs, prunes dead config, and normalizes paths. It does not trim thread title/preview metadata.
 - Optional repair: `--apply --repair-thread-metadata-bloat`; shortens oversized SQLite display title/preview metadata after backup. The rollout transcript stays intact.
-- Isolated metadata repair: `python scripts/keep_codex_fast.py --apply --repair-thread-metadata-bloat --metadata-repair-only`; repairs oversized thread titles and the schema-selected preview column after the normal backup, then writes the metadata repair manifest and restore script. It does not archive sessions or malformed tasks, normalize paths, prune config, move worktrees, or rotate logs.
-- Optional malformed-task archive: `--apply --archive-malformed-local-tasks`; archives active no-user-event local task sessions with suspicious workspace roots such as `/` or OS temp folders after backup.
+- Isolated metadata repair: `python scripts/keep_codex_fast.py --apply --repair-thread-metadata-bloat --metadata-repair-only`; repairs oversized thread titles and the schema-selected preview column after the normal backup, then writes the metadata repair manifest and restore script. It does not archive sessions, normalize paths, prune config, move worktrees, or rotate logs.
 - Desktop routing triage: when new Desktop chats stay on thinking, classify the log pattern before applying maintenance. Live routing failures aren't cleanup targets.
 
 ## Default Workflow
@@ -51,7 +50,6 @@ python scripts/keep_codex_fast.py
    - archived session size
    - largest active sessions
    - thread metadata bloat: active title/preview character totals, the SQLite preview source column, and length/limit counts
-   - malformed local task candidates: no-user-event active local tasks with suspicious workspace roots
    - stale worktree candidates
    - log size
    - bad Windows `\\?\` path counts
@@ -90,7 +88,6 @@ If the user wants automation and the Codex app automation tool is available, cre
 - Rotates `logs_2.sqlite*` into `~/.codex/archived_logs/` only when above the threshold.
 - Reports heavy Node processes without killing them.
 - Reports pathological active thread titles and preview metadata. It prefers `threads.preview` when present and falls back to `threads.first_user_message` on older schemas. It only repairs metadata when the user explicitly opts in with `--repair-thread-metadata-bloat`.
-- Reports malformed active local task sessions with `has_user_event=0` and suspicious `cwd` values. It only archives them when the user explicitly opts in with `--archive-malformed-local-tasks`.
 
 Report mode does none of those mutations. It only prints counts and pseudonymous candidates. Use `--details` when raw IDs, titles, or paths are needed for diagnosis.
 
@@ -103,7 +100,6 @@ Report mode does none of those mutations. It only prints counts and pseudonymous
 - Offer weekly or biweekly report-only reminders after the first successful apply; do not assume the user wants recurring maintenance.
 - When in doubt, leave a chat active or ask the user. Never archive a chat that is pinned, current, or explicitly marked as still needed without a handoff.
 - Treat title/preview repair as metadata repair only. The full rollout transcript remains in the session JSONL; bounded SQLite fields are for list/navigation display.
-- Treat malformed local task archiving as cleanup for synthetic/no-user-event sessions. It should not target normal chats with user events.
 
 ## Thread Metadata Bloat
 
@@ -123,18 +119,6 @@ The targeted repair manifest stores the old full title/preview values so the cha
 
 This is a local maintenance workaround for metadata bloat. It does not solve app renderer hydration of very large rollout histories; that needs upstream staged/paged thread loading.
 
-## Malformed Local Task Sessions
-
-Codex Desktop can become slow when active local task rows have no user event and an unusable workspace root, such as `/` or an OS temp folder. Third-party app-server integrations can create this state. The visible symptom is repeated `No cwd found for local task` log lines for those conversation IDs while Desktop thread-list rendering becomes sluggish.
-
-The script reports these candidates in report mode and normal apply mode. Normal apply does not archive them. If the user explicitly opts in, after backups and only when Codex is not running, run:
-
-```bash
-python scripts/keep_codex_fast.py --apply --archive-malformed-local-tasks
-```
-
-That moves matching rollout JSONL files into `~/.codex/archived_sessions/`, marks those rows archived in SQLite, and writes a restore manifest/script. The predicate requires `has_user_event=0`, an active/unarchived thread, a suspicious `cwd`, and a rollout file under `~/.codex/sessions`.
-
 ## Desktop Routing Failures
 
 When fresh Codex Desktop chats stay on thinking, inspect recent Desktop logs before applying cleanup. If the logs show this sequence, treat it as a live Desktop/app-server routing failure:
@@ -145,7 +129,7 @@ When fresh Codex Desktop chats stay on thinking, inspect recent Desktop logs bef
 - `Received turn/started for unknown conversation` appears for different conversation IDs that don't exist in `state_5.sqlite`.
 - The visible row has a normal working directory (`cwd`), while the unknown IDs are absent from `threads`.
 
-For this pattern, don't archive active chats, repair title/preview metadata, or treat `/` or temp working directories as the remedy. Verify `PRAGMA integrity_check`, check for archive-flag mismatches, and confirm whether any active malformed local task rows exist. If those checks are clean, restore any ineffective config/profile experiments and report the issue as an upstream Desktop routing regression with the exact log evidence.
+For this pattern, don't archive active chats or repair title/preview metadata. Verify `PRAGMA integrity_check` and check for archive-flag mismatches. If those checks are clean, restore any ineffective config/profile experiments and report the issue as an upstream Desktop routing regression with the exact log evidence.
 
 Before deeper isolation, compare the global `codex --version` against the Codex CLI version embedded in the current ChatGPT/Codex Desktop app. If the global CLI is behind the Desktop build, update `@openai/codex` first and retest Desktop. A stale global CLI can reproduce the same unknown-conversation routing pattern even when the local SQLite state and Desktop profile are healthy.
 
@@ -213,7 +197,6 @@ The reminder should:
 - never archive, move, prune, rotate, normalize, delete, or mutate local Codex state
 - remind me to create comprehensive handoff docs and reactivation prompts for active repo chats before any manual apply
 - summarize active session size, archived session size, extended path candidates, old session candidates, worktree candidates, log size, and top Node/dev processes
-- summarize malformed local task candidates without archiving them
 - report heavy Node/dev processes without killing them
 - tell me that manual apply should only happen after I confirm handoffs exist or are not needed and Codex is closed
 ```

@@ -165,6 +165,48 @@ def make_fake_home(root: Path) -> dict[str, Path]:
     }
 
 
+def make_pinned_session_home(root: Path) -> dict[str, Path]:
+    paths = make_fake_home(root)
+    pinned_id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+    unpinned_id = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+    codex_home = paths["codex_home"]
+    (codex_home / ".codex-global-state.json").write_text(
+        json.dumps({"pinned-thread-ids": [pinned_id]}),
+        encoding="utf-8",
+    )
+
+    unpinned_rollout = codex_home / "sessions" / "2026" / "01" / "01" / (
+        f"rollout-2026-01-01T00-00-01-{unpinned_id}.jsonl"
+    )
+    unpinned_rollout.write_text('{"type":"test"}\n', encoding="utf-8")
+    old_time = time.time() - 30 * 86400
+    os.utime(unpinned_rollout, (old_time, old_time))
+
+    conn = sqlite3.connect(paths["state_db"])
+    conn.execute(
+        "insert into threads values (?,?,?,?,?,?,?,?,?)",
+        (
+            unpinned_id,
+            "Unpinned old session",
+            "Fixture preview",
+            "Fixture preview",
+            str(unpinned_rollout),
+            str(root),
+            int(old_time),
+            None,
+            0,
+        ),
+    )
+    conn.commit()
+    conn.close()
+    return {
+        **paths,
+        "pinned_id": pinned_id,
+        "unpinned_id": unpinned_id,
+        "unpinned_rollout": unpinned_rollout,
+    }
+
+
 def make_distinct_preview_home(root: Path) -> dict[str, Path]:
     """Fake home where threads.preview and threads.first_user_message hold different
     oversized text, so restore round-trips and schema-drift refusals can prove the two
@@ -187,8 +229,8 @@ def make_distinct_preview_home(root: Path) -> dict[str, Path]:
 def make_archive_marker_matrix_home(root: Path) -> dict[str, object]:
     """Fake home whose threads table carries both archive markers and one row for every
     (archived, archived_at) combination. Each row is otherwise a maintenance candidate — old,
-    oversized title/preview metadata, has_user_event=0, a suspicious `/` cwd, and a real
-    rollout under sessions/ — so the active/unarchived invariant is the only thing that can
+    oversized title/preview metadata and a real rollout under sessions/ — so the
+    active/unarchived invariant is the only thing that can
     exclude a row. That lets every helper consumer be checked against one shared definition."""
     codex_home = root / ".codex"
     sessions = codex_home / "sessions" / "2026" / "01" / "01"
@@ -217,7 +259,7 @@ def make_archive_marker_matrix_home(root: Path) -> dict[str, object]:
     conn = sqlite3.connect(state_db)
     create_sqlx_migration_table(conn)
     conn.execute(
-        "create table threads (id text primary key, title text, first_user_message text, preview text, rollout_path text, cwd text, updated_at integer, archived_at integer, archived integer, has_user_event integer)"
+        "create table threads (id text primary key, title text, first_user_message text, preview text, rollout_path text, updated_at integer, archived_at integer, archived integer)"
     )
     for thread_id, archived, archived_at in rows:
         rollout = sessions / f"rollout-2026-01-01T00-00-00-{thread_id}.jsonl"
@@ -225,18 +267,16 @@ def make_archive_marker_matrix_home(root: Path) -> dict[str, object]:
         os.utime(rollout, (old_time, old_time))
         rollouts[thread_id] = rollout
         conn.execute(
-            "insert into threads values (?,?,?,?,?,?,?,?,?,?)",
+            "insert into threads values (?,?,?,?,?,?,?,?)",
             (
                 thread_id,
                 long_title,
                 long_preview,
                 long_preview,
                 str(rollout),
-                "/",
                 int(old_time),
                 archived_at,
                 archived,
-                0,
             ),
         )
     conn.commit()
@@ -250,131 +290,6 @@ def make_archive_marker_matrix_home(root: Path) -> dict[str, object]:
         "boolean_mismatch_id": BOOLEAN_MISMATCH_ID,
         "archived_id": ARCHIVED_ID,
         "rollouts": rollouts,
-    }
-
-
-def make_malformed_local_task_home(root: Path, *, include_archived_column: bool = True) -> dict[str, Path]:
-    codex_home = root / ".codex"
-    sessions = codex_home / "sessions" / "2026" / "01" / "01"
-    sessions.mkdir(parents=True)
-    malformed_rollout = sessions / "rollout-2026-01-01T00-00-00-bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb.jsonl"
-    temp_rollout = sessions / "rollout-2026-01-01T00-00-00-dddddddd-dddd-dddd-dddd-dddddddddddd.jsonl"
-    normal_rollout = sessions / "rollout-2026-01-01T00-00-01-cccccccc-cccc-cccc-cccc-cccccccccccc.jsonl"
-    malformed_rollout.write_text('{"type":"malformed"}\n', encoding="utf-8")
-    temp_rollout.write_text('{"type":"temp"}\n', encoding="utf-8")
-    normal_rollout.write_text('{"type":"normal"}\n', encoding="utf-8")
-
-    (codex_home / ".codex-global-state.json").write_text('{"pinned-thread-ids":[]}', encoding="utf-8")
-    state_db = codex_home / "state_5.sqlite"
-    conn = sqlite3.connect(state_db)
-    create_sqlx_migration_table(conn)
-    if include_archived_column:
-        conn.execute(
-            """
-            create table threads (
-                id text primary key,
-                title text,
-                first_user_message text,
-                rollout_path text,
-                cwd text,
-                updated_at integer,
-                archived_at integer,
-                archived integer,
-                has_user_event integer
-            )
-            """
-        )
-        insert_sql = "insert into threads values (?,?,?,?,?,?,?,?,?)"
-        malformed_values = (
-            "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
-            "<codex reminder>You are operating in text only mode.",
-            "",
-            str(malformed_rollout),
-            "/",
-            int(time.time()),
-            None,
-            0,
-            0,
-        )
-        normal_values = (
-            "cccccccc-cccc-cccc-cccc-cccccccccccc",
-            "Normal user thread",
-            "Normal user thread",
-            str(normal_rollout),
-            "/",
-            int(time.time()),
-            None,
-            0,
-            1,
-        )
-        temp_values = (
-            "dddddddd-dddd-dddd-dddd-dddddddddddd",
-            "You are the Discover agent.",
-            "",
-            str(temp_rollout),
-            "/private/var/folders/aa/bb/T",
-            int(time.time()),
-            None,
-            0,
-            0,
-        )
-    else:
-        conn.execute(
-            """
-            create table threads (
-                id text primary key,
-                title text,
-                first_user_message text,
-                rollout_path text,
-                cwd text,
-                updated_at integer,
-                archived_at integer,
-                has_user_event integer
-            )
-            """
-        )
-        insert_sql = "insert into threads values (?,?,?,?,?,?,?,?)"
-        malformed_values = (
-            "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
-            "<codex reminder>You are operating in text only mode.",
-            "",
-            str(malformed_rollout),
-            "/",
-            int(time.time()),
-            None,
-            0,
-        )
-        normal_values = (
-            "cccccccc-cccc-cccc-cccc-cccccccccccc",
-            "Normal user thread",
-            "Normal user thread",
-            str(normal_rollout),
-            "/",
-            int(time.time()),
-            None,
-            1,
-        )
-        temp_values = (
-            "dddddddd-dddd-dddd-dddd-dddddddddddd",
-            "You are the Discover agent.",
-            "",
-            str(temp_rollout),
-            "/private/var/folders/aa/bb/T",
-            int(time.time()),
-            None,
-            0,
-        )
-    conn.execute(insert_sql, malformed_values)
-    conn.execute(insert_sql, normal_values)
-    conn.execute(insert_sql, temp_values)
-    conn.commit()
-    conn.close()
-    return {
-        "codex_home": codex_home,
-        "malformed_rollout": malformed_rollout,
-        "temp_rollout": temp_rollout,
-        "normal_rollout": normal_rollout,
-        "state_db": state_db,
     }
 
 
@@ -529,6 +444,44 @@ def assert_apply_mode(module) -> None:
         assert "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa" in session_index.read_text(encoding="utf-8")
 
 
+def assert_pinned_session_survives_old_session_archive(module) -> None:
+    with tempfile.TemporaryDirectory() as td:
+        paths = make_pinned_session_home(Path(td))
+        args = argparse.Namespace(
+            apply=True,
+            backup_only=False,
+            details=False,
+            wait_for_codex_exit=False,
+            codex_home=str(paths["codex_home"]),
+            backup_root=str(Path(td) / "backup-pinned-session"),
+            archive_older_than_days=10,
+            worktree_older_than_days=7,
+            rotate_logs_above_mb=64,
+            thread_title_limit=120,
+            thread_preview_limit=240,
+            repair_thread_metadata_bloat=False,
+        )
+        assert module.run(args) == 0
+
+        conn = sqlite3.connect(paths["state_db"])
+        pinned = conn.execute(
+            "select archived, archived_at, rollout_path from threads where id=?",
+            (paths["pinned_id"],),
+        ).fetchone()
+        unpinned = conn.execute(
+            "select archived, archived_at, rollout_path from threads where id=?",
+            (paths["unpinned_id"],),
+        ).fetchone()
+        conn.close()
+
+        assert pinned == (0, None, str(paths["rollout"]))
+        assert paths["rollout"].exists()
+        assert unpinned[0] == 1
+        assert unpinned[1] is not None
+        assert "archived_sessions" in unpinned[2]
+        assert not paths["unpinned_rollout"].exists()
+
+
 def assert_normal_apply_does_not_repair_thread_metadata(module) -> None:
     with tempfile.TemporaryDirectory() as td:
         paths = make_fake_home(Path(td))
@@ -581,7 +534,6 @@ def assert_metadata_repair_only_mode(module) -> None:
             thread_preview_limit=240,
             repair_thread_metadata_bloat=True,
             metadata_repair_only=True,
-            archive_malformed_local_tasks=False,
         )
         assert module.run(args) == 0
 
@@ -614,43 +566,6 @@ def assert_metadata_repair_only_mode(module) -> None:
         assert not (backup / "pruned-projects.txt").exists()
 
 
-def assert_metadata_repair_only_rejects_malformed_archive(module) -> None:
-    # The one explicit contradictory mutation combo must be rejected outright.
-    with contextlib.redirect_stderr(io.StringIO()):
-        try:
-            module.parse_args(
-                [
-                    "--apply",
-                    "--repair-thread-metadata-bloat",
-                    "--metadata-repair-only",
-                    "--archive-malformed-local-tasks",
-                ]
-            )
-        except SystemExit as exc:
-            assert exc.code not in (0, None), "rejection must exit non-zero"
-        else:
-            raise AssertionError(
-                "parse_args must reject --metadata-repair-only with --archive-malformed-local-tasks"
-            )
-
-    # Ordinary threshold/default arguments that metadata-only intentionally ignores stay valid.
-    accepted = module.parse_args(
-        [
-            "--apply",
-            "--repair-thread-metadata-bloat",
-            "--metadata-repair-only",
-            "--archive-older-than-days",
-            "3",
-            "--worktree-older-than-days",
-            "2",
-            "--rotate-logs-above-mb",
-            "1",
-        ]
-    )
-    assert accepted.metadata_repair_only is True
-    assert accepted.archive_malformed_local_tasks is False
-
-
 def assert_metadata_restore_round_trip(module) -> None:
     thread_id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
     with tempfile.TemporaryDirectory() as td:
@@ -679,7 +594,6 @@ def assert_metadata_restore_round_trip(module) -> None:
             thread_preview_limit=240,
             repair_thread_metadata_bloat=True,
             metadata_repair_only=True,
-            archive_malformed_local_tasks=False,
         )
         assert module.run(args) == 0
 
@@ -731,7 +645,6 @@ def assert_metadata_restore_refuses_schema_drift(module) -> None:
             thread_preview_limit=240,
             repair_thread_metadata_bloat=True,
             metadata_repair_only=True,
-            archive_malformed_local_tasks=False,
         )
         assert module.run(args) == 0
 
@@ -1005,9 +918,8 @@ def assert_restore_scripts_handle_python_hostile_paths(module) -> None:
             session_manifest,
             session_db,
             session_backup,
-            restore_name="restore-hostile-session.py",
         )
-        session_restore = session_backup / "restore-hostile-session.py"
+        session_restore = session_backup / "restore-sessions.py"
         session_code = compile(
             session_restore.read_text(encoding="utf-8"),
             str(session_restore),
@@ -1023,167 +935,6 @@ def assert_restore_scripts_handle_python_hostile_paths(module) -> None:
         ).fetchone()
         conn.close()
         assert restored_session == (str(original_rollout), 0, None)
-
-
-def assert_malformed_local_task_report_mode(module) -> None:
-    with tempfile.TemporaryDirectory() as td:
-        paths = make_malformed_local_task_home(Path(td))
-        args = argparse.Namespace(
-            apply=False,
-            backup_only=False,
-            details=False,
-            wait_for_codex_exit=False,
-            codex_home=str(paths["codex_home"]),
-            backup_root=str(Path(td) / "backup-report"),
-            archive_older_than_days=10,
-            worktree_older_than_days=7,
-            rotate_logs_above_mb=64,
-            thread_title_limit=120,
-            thread_preview_limit=240,
-            repair_thread_metadata_bloat=False,
-            archive_malformed_local_tasks=False,
-        )
-        output = io.StringIO()
-        with contextlib.redirect_stdout(output):
-            assert module.run(args) == 0
-        text = output.getvalue()
-        assert "malformed_local_task_candidates 2" in text
-        assert "malformed_local_task_root_cwd 1" in text
-        assert "malformed_local_task_temp_cwd 1" in text
-        assert paths["malformed_rollout"].exists()
-        assert paths["temp_rollout"].exists()
-        assert paths["normal_rollout"].exists()
-
-
-def assert_malformed_local_task_archive_is_explicit(module) -> None:
-    with tempfile.TemporaryDirectory() as td:
-        paths = make_malformed_local_task_home(Path(td))
-        backup = Path(td) / "backup-apply"
-        args = argparse.Namespace(
-            apply=True,
-            backup_only=False,
-            details=False,
-            wait_for_codex_exit=False,
-            codex_home=str(paths["codex_home"]),
-            backup_root=str(backup),
-            archive_older_than_days=99999,
-            worktree_older_than_days=99999,
-            rotate_logs_above_mb=64,
-            thread_title_limit=120,
-            thread_preview_limit=240,
-            repair_thread_metadata_bloat=False,
-            archive_malformed_local_tasks=False,
-        )
-        output = io.StringIO()
-        with contextlib.redirect_stdout(output):
-            assert module.run(args) == 0
-        assert "malformed_local_task_archive skipped_flag_required" in output.getvalue()
-        assert paths["malformed_rollout"].exists()
-        assert paths["temp_rollout"].exists()
-
-
-def assert_malformed_local_task_archive_mode(module) -> None:
-    with tempfile.TemporaryDirectory() as td:
-        paths = make_malformed_local_task_home(Path(td))
-        backup = Path(td) / "backup-apply"
-        args = argparse.Namespace(
-            apply=True,
-            backup_only=False,
-            details=False,
-            wait_for_codex_exit=False,
-            codex_home=str(paths["codex_home"]),
-            backup_root=str(backup),
-            archive_older_than_days=99999,
-            worktree_older_than_days=99999,
-            rotate_logs_above_mb=64,
-            thread_title_limit=120,
-            thread_preview_limit=240,
-            repair_thread_metadata_bloat=False,
-            archive_malformed_local_tasks=True,
-        )
-        assert module.run(args) == 0
-
-        conn = sqlite3.connect(paths["state_db"])
-        malformed = conn.execute(
-            "select archived, archived_at, rollout_path from threads where id=?",
-            ("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",),
-        ).fetchone()
-        normal = conn.execute(
-            "select archived, archived_at, rollout_path from threads where id=?",
-            ("cccccccc-cccc-cccc-cccc-cccccccccccc",),
-        ).fetchone()
-        temp = conn.execute(
-            "select archived, archived_at, rollout_path from threads where id=?",
-            ("dddddddd-dddd-dddd-dddd-dddddddddddd",),
-        ).fetchone()
-        conn.close()
-
-        assert malformed[0] == 1
-        assert malformed[1] is not None
-        assert "archived_sessions" in malformed[2]
-        assert temp[0] == 1
-        assert temp[1] is not None
-        assert "archived_sessions" in temp[2]
-        assert normal[0] == 0
-        assert normal[1] is None
-        assert paths["normal_rollout"].exists()
-        assert not paths["malformed_rollout"].exists()
-        assert not paths["temp_rollout"].exists()
-        assert (backup / "moved-malformed-local-tasks.jsonl").exists()
-        assert (backup / "restore-malformed-local-tasks.py").exists()
-        assert not (backup / "restore-sessions.py").exists()
-
-
-def assert_malformed_local_task_archive_without_archived_column(module) -> None:
-    with tempfile.TemporaryDirectory() as td:
-        paths = make_malformed_local_task_home(Path(td), include_archived_column=False)
-        backup = Path(td) / "backup-apply"
-        args = argparse.Namespace(
-            apply=True,
-            backup_only=False,
-            details=False,
-            wait_for_codex_exit=False,
-            codex_home=str(paths["codex_home"]),
-            backup_root=str(backup),
-            archive_older_than_days=99999,
-            worktree_older_than_days=99999,
-            rotate_logs_above_mb=64,
-            thread_title_limit=120,
-            thread_preview_limit=240,
-            repair_thread_metadata_bloat=False,
-            archive_malformed_local_tasks=True,
-        )
-        assert module.run(args) == 0
-
-        conn = sqlite3.connect(paths["state_db"])
-        malformed = conn.execute(
-            "select archived_at, rollout_path from threads where id=?",
-            ("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",),
-        ).fetchone()
-        normal = conn.execute(
-            "select archived_at, rollout_path from threads where id=?",
-            ("cccccccc-cccc-cccc-cccc-cccccccccccc",),
-        ).fetchone()
-        conn.close()
-
-        assert malformed[0] is not None
-        assert "archived_sessions" in malformed[1]
-        assert normal[0] is None
-
-        restore = backup / "restore-malformed-local-tasks.py"
-        assert restore.exists()
-        namespace = {"__name__": "__main__"}
-        exec(restore.read_text(encoding="utf-8"), namespace)
-
-        conn = sqlite3.connect(paths["state_db"])
-        restored = conn.execute(
-            "select archived_at, rollout_path from threads where id=?",
-            ("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",),
-        ).fetchone()
-        conn.close()
-        assert restored[0] is None
-        assert restored[1] == str(paths["malformed_rollout"])
-        assert paths["malformed_rollout"].exists()
 
 
 def assert_active_unarchived_expr_matrix(module) -> None:
@@ -1276,15 +1027,6 @@ def assert_archive_marker_matrix_consumers(module) -> None:
                     10,
                 )
             ]
-            malformed_ids = [
-                c.thread_id
-                for c in module.malformed_local_task_candidates(
-                    conn,
-                    codex_home,
-                    codex_home / "sessions",
-                )
-            ]
-
             # After all selection/report calls, no consumer may have flipped an archive marker.
             after = {
                 row[0]: (row[1], row[2])
@@ -1298,9 +1040,6 @@ def assert_archive_marker_matrix_consumers(module) -> None:
         assert "thread_metadata_repair_candidates 1" in text, "repair must target only the active row"
         assert set(session_ids) == {active_id} and len(session_ids) == 1, (
             "session archival must exclude both archive-marker mismatches"
-        )
-        assert set(malformed_ids) == {active_id} and len(malformed_ids) == 1, (
-            "malformed-task selection must exclude both archive-marker mismatches"
         )
 
         # Non-mutation: selection/report-only calls leave rollouts and archive markers intact.
@@ -1321,17 +1060,13 @@ def main() -> int:
     assert_session_alias_detection(module)
     assert_normal_apply_does_not_repair_thread_metadata(module)
     assert_metadata_repair_only_mode(module)
-    assert_metadata_repair_only_rejects_malformed_archive(module)
     assert_metadata_restore_round_trip(module)
     assert_metadata_restore_refuses_schema_drift(module)
     assert_legacy_manifest_restore(module)
     assert_metadata_restore_rolls_back_staged_update(module)
     assert_restore_scripts_handle_python_hostile_paths(module)
-    assert_malformed_local_task_report_mode(module)
-    assert_malformed_local_task_archive_is_explicit(module)
-    assert_malformed_local_task_archive_mode(module)
-    assert_malformed_local_task_archive_without_archived_column(module)
     assert_apply_mode(module)
+    assert_pinned_session_survives_old_session_archive(module)
     print("smoke tests passed")
     return 0
 

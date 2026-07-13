@@ -33,15 +33,6 @@ TEMP_PROJECT_RE = re.compile(
     r"(\\AppData\\Local\\Temp\\|/AppData/Local/Temp/|\\Temp\\codex-|/Temp/codex-|\\Temp\\spark-|/Temp/spark-)",
     re.I,
 )
-TEMP_LOCAL_TASK_CWD_RE = re.compile(
-    r"("
-    r"^/(?:private/)?var/folders/.+/T$"
-    r"|^/(?:tmp|var/tmp)(?:/|$)"
-    r"|^[A-Z]:\\Users\\[^\\]+\\AppData\\Local\\Temp(?:\\|$)"
-    r"|^\\\\\?\\[A-Z]:\\Users\\[^\\]+\\AppData\\Local\\Temp(?:\\|$)"
-    r")",
-    re.I,
-)
 DEFAULT_TITLE_LIMIT = 120
 DEFAULT_PREVIEW_LIMIT = 240
 SUPPORTED_STATE_MIGRATION = 40
@@ -126,18 +117,6 @@ class SessionCandidate:
     size: int
     thread_id: str
     title: str
-    source: Path
-    relative: Path
-    updated_at: int | None
-
-
-@dataclass
-class MalformedLocalTaskCandidate:
-    size: int
-    thread_id: str
-    title: str
-    cwd: str
-    reason: str
     source: Path
     relative: Path
     updated_at: int | None
@@ -1937,69 +1916,6 @@ def active_session_candidates(
     return candidates
 
 
-def malformed_local_task_reason(cwd: str) -> str | None:
-    if cwd == "/":
-        return "root_cwd"
-    if TEMP_LOCAL_TASK_CWD_RE.search(cwd):
-        return "temp_cwd"
-    return None
-
-
-def malformed_local_task_candidates(
-    conn: sqlite3.Connection,
-    codex_home: Path,
-    sessions_root: Path,
-) -> list[MalformedLocalTaskCandidate]:
-    columns = table_columns(conn, "threads")
-    required = {"id", "title", "rollout_path", "cwd", "updated_at", "has_user_event"}
-    missing = required - columns
-    if missing:
-        report(f"malformed_local_task_skipped_missing_columns {','.join(sorted(missing))}")
-        return []
-
-    sessions_root_canonical = canonical_path(sessions_root)
-    pinned = load_pinned(codex_home)
-    active_expr = active_unarchived_expr(columns)
-    rows = conn.execute(
-        f"""
-        select id, title, rollout_path, cwd, updated_at
-        from threads
-        where {active_expr}
-          and COALESCE(has_user_event,0)=0
-          and rollout_path <> ''
-        """
-    ).fetchall()
-
-    candidates: list[MalformedLocalTaskCandidate] = []
-    for thread_id, title, rollout_path, cwd, updated_at in rows:
-        if thread_id in pinned:
-            continue
-        reason = malformed_local_task_reason(cwd or "")
-        if reason is None:
-            continue
-        source = Path(rollout_path)
-        if not source.exists():
-            continue
-        try:
-            relative = canonical_path(source).relative_to(sessions_root_canonical)
-        except ValueError:
-            continue
-        candidates.append(
-            MalformedLocalTaskCandidate(
-                source.stat().st_size,
-                thread_id,
-                title or "",
-                cwd or "",
-                reason,
-                source,
-                relative,
-                updated_at,
-            )
-        )
-    candidates.sort(key=lambda item: item.size, reverse=True)
-    return candidates
-
-
 def archive_thread_row(
     cur: sqlite3.Cursor,
     columns: set[str],
@@ -2071,76 +1987,14 @@ def archive_sessions(
     report_artifact("archived_sessions_manifest", manifest, details)
 
 
-def archive_malformed_local_tasks(
-    conn: sqlite3.Connection,
-    candidates: list[MalformedLocalTaskCandidate],
-    codex_home: Path,
-    state_db: Path,
-    backup_root: Path,
-    stamp: str,
-    apply: bool,
-    details: bool,
-) -> None:
-    total = sum(item.size for item in candidates)
-    root_count = sum(1 for item in candidates if item.reason == "root_cwd")
-    temp_count = sum(1 for item in candidates if item.reason == "temp_cwd")
-    report(f"malformed_local_task_candidates {len(candidates)}")
-    report(f"malformed_local_task_candidate_gb {gb(total)}")
-    report(f"malformed_local_task_root_cwd {root_count}")
-    report(f"malformed_local_task_temp_cwd {temp_count}")
-    for index, item in enumerate(candidates[:10], start=1):
-        label = f"malformed_task_{index:03d}"
-        if details:
-            report(
-                f"malformed_local_task_candidate {label} thread_id={item.thread_id} "
-                f"reason={item.reason} cwd={item.cwd} title={item.title[:70]}"
-            )
-        else:
-            report(f"malformed_local_task_candidate {label} reason={item.reason}")
-    if not apply or not candidates:
-        return
-
-    archive_root = codex_home / "archived_sessions" / f"malformed-local-tasks-{stamp}"
-    manifest = backup_root / "moved-malformed-local-tasks.jsonl"
-    archive_root.mkdir(parents=True, exist_ok=True)
-    now = int(time.time())
-    cur = conn.cursor()
-    columns = table_columns(conn, "threads")
-    with manifest.open("w", encoding="utf-8") as handle:
-        for item in candidates:
-            dest = archive_root / item.relative
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(item.source), str(dest))
-            record = {
-                "thread_id": item.thread_id,
-                "bytes": item.size,
-                "reason": item.reason,
-                "cwd": item.cwd,
-                "from": str(item.source),
-                "to": str(dest),
-            }
-            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
-            archive_thread_row(cur, columns, rollout_path=str(dest), archived_at=now, thread_id=item.thread_id)
-    write_session_restore_script(
-        manifest,
-        state_db,
-        backup_root,
-        restore_name="restore-malformed-local-tasks.py",
-        details=details,
-    )
-    report_artifact("malformed_local_task_archive_root", archive_root, details)
-    report_artifact("malformed_local_task_manifest", manifest, details)
-
-
 def write_session_restore_script(
     manifest: Path,
     state_db: Path,
     backup_root: Path,
     *,
-    restore_name: str = "restore-sessions.py",
     details: bool = False,
 ) -> None:
-    restore = backup_root / restore_name
+    restore = backup_root / "restore-sessions.py"
     restore.write_text(
         f'''import json
 import shutil
@@ -2741,52 +2595,6 @@ def run(args: argparse.Namespace) -> int:
         if metadata_apply:
             conn.commit()
 
-        malformed_apply_requested = (
-            decision.apply_maintenance
-            and getattr(args, "archive_malformed_local_tasks", False)
-        )
-        if malformed_apply_requested:
-            phase_refresh = refresh_phase_authority(
-                "malformed_task_archive",
-                decision,
-                codex_home,
-                authority_contract,
-                authority_inventory,
-                enabled=True,
-                details=args.details,
-            )
-            if phase_refresh is None:
-                conn.close()
-                return 130
-            decision, observed_contract = phase_refresh
-        malformed_candidates = malformed_local_task_candidates(
-            conn,
-            codex_home,
-            contract.sessions_root,
-        )
-        malformed_apply = (
-            decision.apply_maintenance
-            and getattr(args, "archive_malformed_local_tasks", False)
-        )
-        archive_malformed_local_tasks(
-            conn,
-            malformed_candidates,
-            codex_home,
-            state_db,
-            backup_root,
-            stamp,
-            malformed_apply,
-            args.details,
-        )
-        if malformed_apply:
-            conn.commit()
-        if (
-            decision.apply_maintenance
-            and malformed_candidates
-            and not getattr(args, "archive_malformed_local_tasks", False)
-        ):
-            report("malformed_local_task_archive skipped_flag_required")
-
         if decision.apply_maintenance:
             phase_refresh = refresh_phase_authority(
                 "old_session_archive",
@@ -2969,16 +2777,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         action="store_true",
         help=(
             "With --apply --repair-thread-metadata-bloat, repair only thread title/preview metadata. "
-            "Skip session archives, worktree moves, log rotation, config pruning, path normalization, "
-            "and malformed local-task archiving."
-        ),
-    )
-    parser.add_argument(
-        "--archive-malformed-local-tasks",
-        action="store_true",
-        help=(
-            "With --apply, archive active no-user-event local task sessions with suspicious cwd values "
-            "such as / or OS temp folders. Default --apply only reports candidates."
+            "Skip session archives, worktree moves, log rotation, config pruning, and path normalization."
         ),
     )
     args = parser.parse_args(argv)
@@ -2988,8 +2787,6 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         parser.error("--metadata-repair-only requires --apply")
     if args.metadata_repair_only and not args.repair_thread_metadata_bloat:
         parser.error("--metadata-repair-only requires --repair-thread-metadata-bloat")
-    if args.metadata_repair_only and args.archive_malformed_local_tasks:
-        parser.error("--metadata-repair-only cannot be combined with --archive-malformed-local-tasks")
     if args.thread_title_limit < 20:
         parser.error("--thread-title-limit must be at least 20")
     if args.thread_preview_limit < args.thread_title_limit:

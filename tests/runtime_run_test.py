@@ -449,13 +449,11 @@ def assert_all_mutating_phases_are_freshly_gated(module_factory) -> None:
 
         module.refresh_phase_authority = recorded_refresh
         args = run_fixtures.make_args(home, backup, "apply")
-        args.archive_malformed_local_tasks = True
         result, _output = capture_run(module, args)
         assert result == 0
         assert phases == [
             "normalize_sqlite_paths",
             "metadata_repair",
-            "malformed_task_archive",
             "old_session_archive",
             "sqlite_maintenance",
             "config_prune",
