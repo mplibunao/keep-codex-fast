@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import contextlib
-import importlib.util
 import io
 import sqlite3
 import sys
@@ -13,23 +12,17 @@ from dataclasses import FrozenInstanceError
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPT = ROOT / "scripts" / "keep_codex_fast.py"
 sys.path.insert(0, str(ROOT / "tests"))
 import contract_run_test as run_fixtures  # noqa: E402
 import contract_test as store_fixtures  # noqa: E402
+from test_support import install_live_probe_tripwires, load_keep_codex_fast  # noqa: E402
 
 
 def load_module():
-    spec = importlib.util.spec_from_file_location("keep_codex_fast_runtime_run", SCRIPT)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    assert spec.loader is not None
-    spec.loader.exec_module(module)
+    module = load_keep_codex_fast("keep_codex_fast_runtime_run")
     module.now_stamp = lambda: "20260712-120000"
     module.top_node_processes = lambda details=False: module.report("top_node_processes stubbed")
-    module.subprocess.check_output = lambda *args, **kwargs: (_ for _ in ()).throw(
-        AssertionError("run-gate tests must never invoke a live subprocess")
-    )
+    install_live_probe_tripwires(module, "run-gate tests")
     return module
 
 

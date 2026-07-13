@@ -107,10 +107,12 @@ APP_SERVER_TABLE_COLUMN_AFFINITIES = {
 class SessionCandidate:
     size: int
     thread_id: str
-    title: str
+    title: str | None
     source: Path
     relative: Path
     updated_at: int | None
+    selected_archived: int | None
+    selected_archived_at: int | None
 
 
 @dataclass(frozen=True)
@@ -136,10 +138,12 @@ class ArchiveSessionsResult:
 @dataclass
 class ThreadMetadataRepair:
     thread_id: str
-    old_title: str
-    new_title: str
-    old_preview: str
-    new_preview: str
+    selected_title: str | None
+    selected_preview: str | None
+    old_title: str | None
+    new_title: str | None
+    old_preview: str | None
+    new_preview: str | None
 
 
 @dataclass(frozen=True)
@@ -185,6 +189,12 @@ class LogStoreContract:
             and self.log is not None
             and self.family_identity is not None
         )
+
+
+@dataclass(frozen=True)
+class StateMutationColumns:
+    preview: str | None
+    archive_markers: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -677,6 +687,98 @@ def report_artifact(label: str, path: Path, details: bool) -> None:
     report(f"{label} {path}" if details else f"{label} created")
 
 
+def manifest_contract_identity(contract: StoreContract) -> dict[str, object]:
+    """Serialize the selected state contract identity for private recovery artifacts."""
+
+    if not contract.supported or contract.state is None or contract.state_identity is None:
+        raise RuntimeError("source state contract is unavailable")
+    identity = contract.state_identity
+    return {
+        "canonical_path": str(identity.canonical_path),
+        "device": identity.device,
+        "inode": identity.inode,
+        "migration_version": contract.state.migration_version,
+        "tables": list(contract.state.tables),
+        "capabilities": list(contract.state.capabilities),
+        "sessions_root": str(canonical_path(contract.sessions_root)),
+    }
+
+
+def fsync_parent_directory(path: Path) -> None:
+    """Make a completed atomic rename durable on the containing filesystem."""
+
+    directory_fd = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(directory_fd)
+    finally:
+        os.close(directory_fd)
+
+
+def create_directory_hierarchy_durably(directory: Path) -> None:
+    """Create each missing directory only after its parent can durably name it."""
+
+    missing: list[Path] = []
+    current = directory
+    while not os.path.lexists(current):
+        missing.append(current)
+        if current.parent == current:
+            raise RuntimeError("directory hierarchy has no trusted ancestor")
+        current = current.parent
+    metadata = current.lstat()
+    if current.is_symlink() or not stat.S_ISDIR(metadata.st_mode):
+        raise RuntimeError("directory hierarchy ancestor is untrusted")
+    for child in reversed(missing):
+        child.mkdir()
+        fsync_parent_directory(child)
+
+
+def write_text_durably(path: Path, content: str) -> None:
+    """Atomically persist text and its directory entry."""
+
+    temporary = path.with_name(f".{path.name}.tmp")
+    with temporary.open("w", encoding="utf-8") as handle:
+        handle.write(content)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(temporary, path)
+    fsync_parent_directory(path)
+
+
+def write_manifest_records_durably(
+    manifest: Path,
+    records: list[dict[str, object]],
+) -> None:
+    """Atomically persist the complete recovery journal before crossing a mutation boundary."""
+
+    write_text_durably(
+        manifest,
+        "".join(json.dumps(record, ensure_ascii=False) + "\n" for record in records),
+    )
+
+
+class DurableManifestJournal:
+    """Persist prepared and completed item states without owning mutations."""
+
+    def __init__(self, manifest: Path, operation_kind: str) -> None:
+        self.manifest = manifest
+        self.operation_kind = operation_kind
+        self._records: list[dict[str, object]] = []
+
+    def prepare(self, fields: dict[str, object]) -> dict[str, object]:
+        record = {
+            "operation_kind": self.operation_kind,
+            "completion_state": "prepared",
+            **fields,
+        }
+        self._records.append(record)
+        write_manifest_records_durably(self.manifest, self._records)
+        return record
+
+    def complete(self, record: dict[str, object]) -> None:
+        record["completion_state"] = "completed"
+        write_manifest_records_durably(self.manifest, self._records)
+
+
 def sqlite_connect(path: Path, *, readonly: bool) -> sqlite3.Connection:
     if readonly:
         conn = sqlite3.connect(
@@ -857,30 +959,37 @@ def has_threads_columns(conn: sqlite3.Connection, required: set[str]) -> bool:
     return required.issubset(table_columns(conn, "threads"))
 
 
-def active_unarchived_expr(columns: set[str]) -> str:
-    # Either archive marker means archived, so a thread is active only when every marker the
-    # schema actually has agrees it is unarchived. When both columns exist, a mismatch (an
-    # archived flag with no timestamp, or a timestamp with archived=0) is inconsistent or
-    # partially migrated state and is excluded from all reporting and maintenance rather than
-    # implicitly normalized. With neither marker the archive state is unknowable, so the
-    # predicate fails closed instead of assuming active or emitting a query that cannot run.
-    # The result is parenthesized so it stays correct when embedded in a larger WHERE clause.
+def state_mutation_columns(contract: StoreContract) -> StateMutationColumns:
+    if not contract.supported or contract.state is None:
+        raise RuntimeError("state mutation contract is unavailable")
+    capabilities = contract.state.capabilities
+    preview = next(
+        (
+            capability.removeprefix("preview:")
+            for capability in capabilities
+            if capability.startswith("preview:")
+        ),
+        None,
+    )
+    archive_markers = tuple(
+        name
+        for name in ("archived", "archived_at")
+        if f"archive:{name}" in capabilities
+    )
+    return StateMutationColumns(preview, archive_markers)
+
+
+def active_unarchived_expr(archive_markers: tuple[str, ...]) -> str:
+    # Only affinity-qualified contract markers participate, so unsupported same-name columns
+    # cannot change selection or be normalized as a side effect of maintenance.
     clauses: list[str] = []
-    if "archived" in columns:
+    if "archived" in archive_markers:
         clauses.append("COALESCE(archived,0)=0")
-    if "archived_at" in columns:
+    if "archived_at" in archive_markers:
         clauses.append("archived_at is null")
     if not clauses:
         return "(1=0)"
     return "(" + " and ".join(clauses) + ")"
-
-
-def thread_preview_column(columns: set[str]) -> str | None:
-    if "preview" in columns:
-        return "preview"
-    if "first_user_message" in columns:
-        return "first_user_message"
-    return None
 
 
 def _sqlite_affinity(declared_type: str) -> str:
@@ -1025,7 +1134,8 @@ def _candidate_stays_in_scope(path: Path, scope: str, sessions_root: Path) -> bo
 
 def _schema_objects(conn: sqlite3.Connection) -> dict[str, str]:
     rows = conn.execute(
-        "select name, type from sqlite_master where type in ('table', 'view') order by name"
+        "select name, type from sqlite_master "
+        "where type in ('table', 'view') and name not like 'sqlite_%' order by name"
     ).fetchall()
     return {str(name): str(object_type) for name, object_type in rows}
 
@@ -1241,13 +1351,18 @@ def _inspect_app_server_candidate(
 def _active_rollouts_are_contained(
     conn: sqlite3.Connection,
     sessions_root: Path,
-    thread_columns: tuple[str, ...],
+    capabilities: tuple[str, ...],
 ) -> bool:
     canonical_sessions_root = _strict_canonical_path(sessions_root)
     if canonical_sessions_root is None:
         return False
 
-    active_expr = active_unarchived_expr(set(thread_columns))
+    archive_markers = tuple(
+        name
+        for name in ("archived", "archived_at")
+        if f"archive:{name}" in capabilities
+    )
+    active_expr = active_unarchived_expr(archive_markers)
     rows = conn.execute(
         f"""
         select rollout_path
@@ -1378,7 +1493,7 @@ def inspect_sqlite_candidate(
                 issues=("incomplete-state-schema",),
                 state_like=True,
             )
-        if not _active_rollouts_are_contained(conn, sessions_root, thread_columns):
+        if not _active_rollouts_are_contained(conn, sessions_root, capabilities):
             return StoreCandidateEvidence(
                 path,
                 scope,
@@ -1644,6 +1759,7 @@ def bounded_text(value: str, limit: int) -> str:
 
 def report_thread_metadata_bloat(
     conn: sqlite3.Connection,
+    mutation_columns: StateMutationColumns,
     *,
     title_limit: int,
     preview_limit: int,
@@ -1652,8 +1768,8 @@ def report_thread_metadata_bloat(
     if not {"id", "title"}.issubset(columns):
         report("thread_metadata_bloat skipped_missing_threads_columns")
         return
-    archived_expr = active_unarchived_expr(columns)
-    preview_col = thread_preview_column(columns)
+    archived_expr = active_unarchived_expr(mutation_columns.archive_markers)
+    preview_col = mutation_columns.preview
     if preview_col:
         row = conn.execute(
             f"""
@@ -1713,20 +1829,23 @@ def repair_thread_metadata_bloat(
     conn: sqlite3.Connection,
     state_db: Path,
     backup_root: Path,
+    source_contract: StoreContract,
+    mutation_columns: StateMutationColumns,
     *,
     apply: bool,
     details: bool,
     title_limit: int,
     preview_limit: int,
 ) -> None:
+    """Own each applied row's transaction, CAS update, commit, and rollback."""
+
     required = {"id", "title"}
     if not has_threads_columns(conn, required):
         report("thread_metadata_repair skipped_missing_threads_columns")
         return
-    columns = table_columns(conn, "threads")
-    preview_col = thread_preview_column(columns)
+    preview_col = mutation_columns.preview
     has_preview = preview_col is not None
-    archived_expr = active_unarchived_expr(columns)
+    archived_expr = active_unarchived_expr(mutation_columns.archive_markers)
     select_preview = preview_col if preview_col else "''"
     rows = conn.execute(
         f"""
@@ -1743,14 +1862,20 @@ def repair_thread_metadata_bloat(
 
     repairs: list[ThreadMetadataRepair] = []
     for thread_id, title, preview in rows:
-        old_title = title or ""
-        old_preview = preview or ""
-        new_title = bounded_text(old_title, title_limit)
-        new_preview = bounded_text(old_preview, preview_limit) if has_preview else ""
+        old_title = title
+        old_preview = preview if has_preview else None
+        new_title = bounded_text(old_title, title_limit) if old_title is not None else None
+        new_preview = (
+            bounded_text(old_preview, preview_limit)
+            if has_preview and old_preview is not None
+            else old_preview
+        )
         if new_title != old_title or new_preview != old_preview:
             repairs.append(
                 ThreadMetadataRepair(
                     str(thread_id),
+                    title,
+                    preview if has_preview else None,
                     old_title,
                     new_title,
                     old_preview,
@@ -1761,8 +1886,16 @@ def repair_thread_metadata_bloat(
     report(f"thread_metadata_repair_candidates {len(repairs)}")
     for index, item in enumerate(repairs[:10], start=1):
         label = f"thread_{index:03d}"
-        title_delta = len(item.old_title) - len(item.new_title)
-        preview_delta = len(item.old_preview) - len(item.new_preview)
+        title_delta = (
+            len(item.old_title) - len(item.new_title)
+            if item.old_title is not None and item.new_title is not None
+            else 0
+        )
+        preview_delta = (
+            len(item.old_preview) - len(item.new_preview)
+            if item.old_preview is not None and item.new_preview is not None
+            else 0
+        )
         if details:
             report(
                 f"thread_metadata_repair_candidate {label} thread_id={item.thread_id} "
@@ -1778,98 +1911,531 @@ def repair_thread_metadata_bloat(
         return
 
     manifest = backup_root / "thread-metadata-repairs.jsonl"
-    with manifest.open("w", encoding="utf-8") as handle:
-        for item in repairs:
-            record = {
+    manifest_source_contract = manifest_contract_identity(source_contract)
+    write_thread_metadata_restore_script(
+        manifest,
+        state_db,
+        backup_root,
+        source_contract,
+        details=details,
+    )
+    journal = DurableManifestJournal(manifest, "thread_metadata_repair")
+    cur = conn.cursor()
+    for item in repairs:
+        conn.execute("begin immediate")
+        try:
+            selected_row = cur.execute(
+                "select title, " + (preview_col if has_preview else "NULL")
+                + " from threads where id=? and " + archived_expr,
+                (item.thread_id,),
+            ).fetchone()
+            expected_row = (
+                item.selected_title,
+                item.selected_preview if has_preview else None,
+            )
+            if selected_row != expected_row:
+                raise RuntimeError("thread metadata repair row state changed")
+
+            record = journal.prepare({
+                "source_contract": manifest_source_contract,
                 "thread_id": item.thread_id,
                 "old_title": item.old_title,
                 "new_title": item.new_title,
                 "preview_column": preview_col,
                 "old_preview": item.old_preview,
                 "new_preview": item.new_preview,
-            }
-            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
-
-    cur = conn.cursor()
-    for item in repairs:
-        if has_preview:
-            cur.execute(
-                f"update threads set title=?, {preview_col}=? where id=?",
-                (item.new_title, item.new_preview, item.thread_id),
-            )
-        else:
-            cur.execute(
-                "update threads set title=? where id=?",
-                (item.new_title, item.thread_id),
-            )
+            })
+            if has_preview:
+                cursor = cur.execute(
+                    f"update threads set title=?, {preview_col}=? "
+                    f"where id=? and title is ? and {preview_col} is ? and {archived_expr}",
+                    (
+                        item.new_title,
+                        item.new_preview,
+                        item.thread_id,
+                        item.selected_title,
+                        item.selected_preview,
+                    ),
+                )
+            else:
+                cursor = cur.execute(
+                    f"update threads set title=? "
+                    f"where id=? and title is ? and {archived_expr}",
+                    (item.new_title, item.thread_id, item.selected_title),
+                )
+            if cursor.rowcount != 1:
+                raise RuntimeError("thread metadata repair row state changed")
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+        journal.complete(record)
     report("thread_metadata_repair applied")
     report_artifact("thread_metadata_repair_manifest", manifest, details)
-    write_thread_metadata_restore_script(manifest, state_db, backup_root, details=details)
+
+
+_RESTORE_MANIFEST_VALIDATION_FRAGMENT = '''try:
+    records = [
+        json.loads(line)
+        for line in manifest.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+except (OSError, UnicodeError, json.JSONDecodeError):
+    abort("manifest_unreadable")
+if not records:
+    abort("manifest_empty")
+
+manifest_source_contract = records[0].get("source_contract")
+required_contract_keys = {
+    "canonical_path",
+    "device",
+    "inode",
+    "migration_version",
+    "tables",
+    "capabilities",
+    "sessions_root",
+}
+if (
+    not isinstance(manifest_source_contract, dict)
+    or not required_contract_keys.issubset(manifest_source_contract)
+):
+    abort("manifest_contract_identity_missing")
+if manifest_source_contract != expected_source_contract:
+    abort("manifest_contract_identity_mismatch")
+source_contract = expected_source_contract
+for rec in records:
+    if rec.get("operation_kind") != expected_operation:
+        abort("manifest_operation_mismatch")
+    if rec.get("completion_state") not in {"prepared", "completed"}:
+        abort("manifest_item_incomplete")
+    if rec.get("source_contract") != source_contract:
+        abort("manifest_contract_identity_mismatch")
+
+'''
+
+_RESTORE_FAMILY_SNAPSHOT_VALIDATION_FRAGMENT = '''if not file_identity_matches(db, source_contract):
+    abort("target_file_identity_changed")
+resolved_db = db.resolve(strict=True)
+validated_family_snapshot = sqlite_family_identity(resolved_db)
+if validated_family_snapshot is None:
+    abort("target_contract_unreadable")
+snapshot_holder = tempfile.TemporaryDirectory()
+snapshot_db = Path(snapshot_holder.name) / resolved_db.name
+try:
+    for suffix, _device, _inode, _size, _mtime_ns in validated_family_snapshot:
+        shutil.copy2(Path(str(resolved_db) + suffix), Path(str(snapshot_db) + suffix))
+except OSError:
+    snapshot_holder.cleanup()
+    abort("target_contract_unreadable")
+if sqlite_family_identity(resolved_db) != validated_family_snapshot:
+    snapshot_holder.cleanup()
+    abort("target_file_identity_changed")
+
+'''
+
+_RESTORE_CONTRACT_HELPERS_FRAGMENT = '''def sqlite_affinity(declared_type):
+    upper = (declared_type or "").upper()
+    if "INT" in upper:
+        return "INTEGER"
+    if any(token in upper for token in ("CHAR", "CLOB", "TEXT")):
+        return "TEXT"
+    if not upper or "BLOB" in upper:
+        return "BLOB"
+    if any(token in upper for token in ("REAL", "FLOA", "DOUB")):
+        return "REAL"
+    return "NUMERIC"
+
+'''
+
+_RESTORE_CONTRACT_VALIDATION_FRAGMENT = '''try:
+    validation_conn = sqlite3.connect(snapshot_db.as_uri() + "?mode=ro", uri=True)
+    validation_conn.execute("pragma query_only=on")
+    migration_rows = validation_conn.execute(
+        "select version, success from _sqlx_migrations"
+    ).fetchall()
+    target_tables = sorted(
+        row[0]
+        for row in validation_conn.execute(
+            "select name from sqlite_master "
+            "where type='table' and name not like 'sqlite_%'"
+        ).fetchall()
+    )
+    column_rows = validation_conn.execute('pragma table_info("threads")').fetchall()
+    migration_column_rows = validation_conn.execute(
+        'pragma table_info("_sqlx_migrations")'
+    ).fetchall()
+except sqlite3.Error:
+    try:
+        validation_conn.close()
+    except NameError:
+        pass
+    snapshot_holder.cleanup()
+    abort("target_contract_unreadable")
+
+column_affinities = {row[1]: sqlite_affinity(row[2]) for row in column_rows}
+migration_column_affinities = {
+    row[1]: sqlite_affinity(row[2]) for row in migration_column_rows
+}
+core_affinities = {
+    "id": "TEXT",
+    "title": "TEXT",
+    "rollout_path": "TEXT",
+    "updated_at": "INTEGER",
+}
+required_migration_affinities = {
+    "version": "INTEGER",
+    "description": "TEXT",
+    "installed_on": "NUMERIC",
+    "success": "NUMERIC",
+    "checksum": "BLOB",
+    "execution_time": "INTEGER",
+}
+target_capabilities = ["threads"]
+archive_markers = [
+    name
+    for name in ("archived", "archived_at")
+    if column_affinities.get(name) == "INTEGER"
+]
+target_capabilities.extend("archive:" + name for name in archive_markers)
+preview_column = next(
+    (
+        name
+        for name in ("preview", "first_user_message")
+        if column_affinities.get(name) == "TEXT"
+    ),
+    None,
+)
+if preview_column is not None:
+    target_capabilities.append("preview:" + preview_column)
+
+rollouts_contained = False
+try:
+    sessions_root = Path(source_contract["sessions_root"]).resolve(strict=True)
+    if {"archived", "archived_at"}.issubset(archive_markers):
+        active_expr = "COALESCE(archived,0)=0 and archived_at is null"
+    elif "archived" in archive_markers:
+        active_expr = "COALESCE(archived,0)=0"
+    else:
+        active_expr = "archived_at is null"
+    rollout_rows = validation_conn.execute(
+        "select id, rollout_path from threads where "
+        + active_expr
+        + " and rollout_path is not null and rollout_path <> ''"
+    ).fetchall()
+
+    def rollout_is_contained(thread_id, raw_path):
+        if not isinstance(raw_path, str) or not Path(raw_path).is_absolute():
+            return False
+        try:
+            resolved_rollout = Path(raw_path).resolve(strict=True)
+        except OSError:
+            resolved_rollout = None
+        if (
+            resolved_rollout is not None
+            and resolved_rollout.is_relative_to(sessions_root)
+            and resolved_rollout.is_file()
+        ):
+            return True
+        return expected_operation == "session_archive" and any(
+            rec.get("completion_state") == "prepared"
+            and rec.get("thread_id") == thread_id
+            and rec.get("from") == raw_path
+            and isinstance(rec.get("to"), str)
+            and Path(rec["to"]).is_file()
+            for rec in records
+        )
+
+    rollouts_contained = all(
+        rollout_is_contained(thread_id, raw_path)
+        for thread_id, raw_path in rollout_rows
+    )
+except (OSError, RuntimeError, sqlite3.Error):
+    rollouts_contained = False
+if rollouts_contained:
+    target_capabilities.append("rollout-contained")
+
+migration_values_valid = bool(migration_rows)
+migration_versions = []
+for version, success in migration_rows:
+    if (
+        isinstance(version, bool)
+        or not isinstance(version, (int, float))
+        or not float(version).is_integer()
+        or isinstance(success, bool)
+        or not isinstance(success, (int, float))
+        or float(success) != 1.0
+    ):
+        migration_values_valid = False
+        break
+    migration_versions.append(int(float(version)))
+
+contract_incompatible = (
+    not migration_values_valid
+    or max(migration_versions, default=-1) != source_contract["migration_version"]
+    or target_tables != source_contract["tables"]
+    or any(column_affinities.get(name) != affinity for name, affinity in core_affinities.items())
+    or any(
+        migration_column_affinities.get(name) != affinity
+        for name, affinity in required_migration_affinities.items()
+    )
+    or target_capabilities != source_contract["capabilities"]
+)
+def abort_preflight(reason):
+    validation_conn.close()
+    snapshot_holder.cleanup()
+    abort(reason)
+
+if contract_incompatible:
+    abort_preflight("target_contract_incompatible")
+
+'''
+
+def _render_restore_manifest_validation(
+    manifest: Path,
+    state_db: Path,
+    operation_kind: str,
+    source_contract: StoreContract,
+) -> tuple[str, str]:
+    expected_source_contract = manifest_contract_identity(source_contract)
+    return (
+        f'''import json
+import os
+import shutil
+import sqlite3
+import stat
+import tempfile
+from pathlib import Path
+
+manifest = Path({str(manifest)!r})
+db = Path({str(state_db)!r})
+expected_operation = {operation_kind!r}
+expected_source_contract = {expected_source_contract!r}
+sqlite_companion_suffixes = ("-wal", "-shm", "-journal")
+
+def abort(reason):
+    raise SystemExit("restore blocked: " + reason)
+
+
+'''.removesuffix("\n"),
+        _RESTORE_MANIFEST_VALIDATION_FRAGMENT,
+    )
+
+
+def _render_restore_family_snapshot_validation() -> tuple[str, str]:
+    return (
+        '''def file_identity_matches(path, expected):
+    try:
+        resolved = path.resolve(strict=True)
+        metadata = resolved.stat()
+    except OSError:
+        return False
+    return (
+        str(resolved) == expected["canonical_path"]
+        and metadata.st_dev == expected["device"]
+        and metadata.st_ino == expected["inode"]
+    )
+
+def sqlite_family_identity(path):
+    identity = []
+    try:
+        canonical_parent = path.parent.resolve(strict=True)
+        for suffix in ("",) + sqlite_companion_suffixes:
+            member = Path(str(path) + suffix)
+            if not os.path.lexists(member):
+                continue
+            metadata = member.lstat()
+            if (
+                not stat.S_ISREG(metadata.st_mode)
+                or member.parent.resolve(strict=True) != canonical_parent
+            ):
+                return None
+            identity.append(
+                (
+                    suffix,
+                    metadata.st_dev,
+                    metadata.st_ino,
+                    metadata.st_size,
+                    metadata.st_mtime_ns,
+                )
+            )
+    except OSError:
+        return None
+    return tuple(identity)
+
+
+'''.removesuffix("\n"),
+        _RESTORE_FAMILY_SNAPSHOT_VALIDATION_FRAGMENT,
+    )
+
+
+def _render_restore_contract_validation() -> tuple[str, str]:
+    return (
+        _RESTORE_CONTRACT_HELPERS_FRAGMENT,
+        _RESTORE_CONTRACT_VALIDATION_FRAGMENT,
+    )
+
+def _render_restore_write_handoff() -> str:
+    return '''def open_target_for_write():
+    validation_conn.close()
+    snapshot_holder.cleanup()
+    if (
+        not file_identity_matches(db, source_contract)
+        or sqlite_family_identity(resolved_db) != validated_family_snapshot
+    ):
+        abort("target_file_identity_changed")
+    connection = sqlite3.connect(resolved_db.as_uri() + "?mode=rw", uri=True)
+    connection.execute("pragma busy_timeout=10000")
+    return connection
+'''
+
+
+def render_restore_contract_prelude(
+    manifest: Path,
+    state_db: Path,
+    operation_kind: str,
+    source_contract: StoreContract,
+) -> str:
+    """Render the fail-closed restore lifecycle in write-boundary order."""
+
+    manifest_header, manifest_validation = _render_restore_manifest_validation(
+        manifest, state_db, operation_kind, source_contract
+    )
+    family_helpers, family_snapshot_validation = (
+        _render_restore_family_snapshot_validation()
+    )
+    contract_helpers, contract_validation = _render_restore_contract_validation()
+    return "".join((
+        manifest_header,
+        family_helpers,
+        contract_helpers,
+        manifest_validation,
+        family_snapshot_validation,
+        contract_validation,
+        _render_restore_write_handoff(),
+    ))
 
 
 def write_thread_metadata_restore_script(
     manifest: Path,
     state_db: Path,
     backup_root: Path,
+    source_contract: StoreContract,
     *,
     details: bool = False,
 ) -> None:
     restore = backup_root / "restore-thread-metadata.py"
-    restore.write_text(
-        f'''import json
-import sqlite3
-from pathlib import Path
-
-# preview and first_user_message can hold different text, so a manifest that recorded
-# one preview column must never be redirected to another. Restoration only ever writes
-# the exact column named by the manifest; an absent or unrecognized column fails closed
-# so a preview value can never overwrite unrelated first_user_message metadata.
+    prelude = render_restore_contract_prelude(
+        manifest,
+        state_db,
+        "thread_metadata_repair",
+        source_contract,
+    )
+    write_text_durably(
+        restore,
+        prelude
+        + f'''
+# preview and first_user_message can hold different text, so restoration only writes
+# the exact preview column recorded for the completed item.
 KNOWN_PREVIEW_COLUMNS = {{"preview", "first_user_message"}}
-manifest = Path({str(manifest)!r})
-db = Path({str(state_db)!r})
-conn = sqlite3.connect(db)
-conn.execute("pragma busy_timeout=10000")
-cols = {{row[1] for row in conn.execute('pragma table_info("threads")').fetchall()}}
+required_item_keys = {{
+    "thread_id",
+    "old_title",
+    "new_title",
+    "preview_column",
+    "old_preview",
+    "new_preview",
+}}
+restore_items = []
+for rec in records:
+    if not required_item_keys.issubset(rec) or not (
+        isinstance(rec["thread_id"], str)
+        and (rec["old_title"] is None or isinstance(rec["old_title"], str))
+        and (rec["new_title"] is None or isinstance(rec["new_title"], str))
+        and (rec["preview_column"] is None or isinstance(rec["preview_column"], str))
+        and (rec["old_preview"] is None or isinstance(rec["old_preview"], str))
+        and (rec["new_preview"] is None or isinstance(rec["new_preview"], str))
+    ):
+        validation_conn.close()
+        abort("manifest_item_fields_missing")
+    preview_col = rec["preview_column"]
+    if preview_col is not None and (
+        preview_col not in KNOWN_PREVIEW_COLUMNS
+        or column_affinities.get(preview_col) != "TEXT"
+        or "preview:" + preview_col not in source_contract["capabilities"]
+    ):
+        validation_conn.close()
+        abort("target_preview_column_incompatible")
+
+    row = validation_conn.execute(
+        "select title, " + (preview_col if preview_col is not None else "NULL")
+        + " from threads where id=?",
+        (rec["thread_id"],),
+    ).fetchone()
+    if row is None:
+        validation_conn.close()
+        abort("thread_state_incompatible")
+    title, preview = row
+    already_restored = (
+        title == rec["old_title"]
+        and (preview_col is None or preview == rec["old_preview"])
+    )
+    eligible = (
+        title == rec["new_title"]
+        and (preview_col is None or preview == rec["new_preview"])
+    )
+    if not already_restored and not eligible:
+        validation_conn.close()
+        abort("thread_state_incompatible")
+    restore_items.append((rec, eligible and not already_restored))
+
+conn = open_target_for_write()
 try:
-    for line in manifest.read_text(encoding="utf-8").splitlines():
-        if not line.strip():
-            continue
-        rec = json.loads(line)
-        thread_id = rec["thread_id"]
-        old_title = rec["old_title"]
-        if "preview_column" in rec:
-            preview_col = rec["preview_column"]
-            old_preview = rec.get("old_preview", "")
-        elif "old_first_user_message" in rec:
-            # Legacy manifests predate the recorded preview column; their preview was
-            # always first_user_message and is only restorable where that column exists.
-            preview_col = "first_user_message"
-            old_preview = rec["old_first_user_message"]
-        else:
-            preview_col = None
-            old_preview = None
-        if preview_col is None:
-            conn.execute(
-                "update threads set title=? where id=?",
-                (old_title, thread_id),
-            )
-            continue
-        if preview_col not in KNOWN_PREVIEW_COLUMNS or preview_col not in cols:
-            raise SystemExit(
-                "restore aborted: manifest preview column "
-                + repr(preview_col)
-                + " is absent or unsupported in the target threads schema; "
-                + "refusing to write preview data into a different column"
-            )
-        conn.execute(
-            "update threads set title=?, " + preview_col + "=? where id=?",
-            (old_title, old_preview, thread_id),
+    conn.execute("begin immediate")
+    for rec, needs_update in restore_items:
+        preview_col = rec["preview_column"]
+        row = conn.execute(
+            "select title, " + (preview_col if preview_col is not None else "NULL")
+            + " from threads where id=?",
+            (rec["thread_id"],),
+        ).fetchone()
+        expected = (
+            (rec["new_title"], rec["new_preview"] if preview_col is not None else None)
+            if needs_update
+            else (rec["old_title"], rec["old_preview"] if preview_col is not None else None)
         )
+        if row != expected:
+            abort("thread_state_incompatible")
+
+    for rec, needs_update in restore_items:
+        if not needs_update:
+            continue
+        preview_col = rec["preview_column"]
+        if preview_col is None:
+            cursor = conn.execute(
+                "update threads set title=? where id=? and title is ?",
+                (rec["old_title"], rec["thread_id"], rec["new_title"]),
+            )
+        else:
+            cursor = conn.execute(
+                "update threads set title=?, " + preview_col
+                + "=? where id=? and title is ? and " + preview_col + " is ?",
+                (
+                    rec["old_title"],
+                    rec["old_preview"],
+                    rec["thread_id"],
+                    rec["new_title"],
+                    rec["new_preview"],
+                ),
+            )
+        if cursor.rowcount != 1:
+            abort("thread_state_incompatible")
     conn.commit()
+except BaseException:
+    conn.rollback()
+    raise
 finally:
     conn.close()
 ''',
-        encoding="utf-8",
     )
     report_artifact("thread_metadata_restore_script", restore, details)
 
@@ -1913,59 +2479,168 @@ def active_session_candidates(
     pinned_thread_ids: frozenset[str],
     sessions_root: Path,
     archive_older_than_days: int,
+    mutation_columns: StateMutationColumns,
 ) -> list[SessionCandidate]:
     columns = table_columns(conn, "threads")
     if not {"id", "title", "rollout_path", "updated_at"}.issubset(columns):
         return []
-    archived_expr = active_unarchived_expr(columns)
+    archived_expr = active_unarchived_expr(mutation_columns.archive_markers)
     sessions_root_canonical = canonical_path(sessions_root)
     cutoff = int((datetime.now() - timedelta(days=archive_older_than_days)).timestamp())
+    selected_archived = (
+        "archived" if "archived" in mutation_columns.archive_markers else "NULL"
+    )
+    selected_archived_at = (
+        "archived_at" if "archived_at" in mutation_columns.archive_markers else "NULL"
+    )
     rows = conn.execute(
-        f"select id, title, rollout_path, updated_at from threads where {archived_expr}"
+        f"select id, title, rollout_path, updated_at, "
+        f"{selected_archived}, {selected_archived_at} "
+        f"from threads where {archived_expr}"
     ).fetchall()
     candidates: list[SessionCandidate] = []
-    for thread_id, title, rollout_path, updated_at in rows:
+    for thread_id, title, rollout_path, updated_at, archived, archived_at in rows:
         if thread_id in pinned_thread_ids or not rollout_path:
             continue
         if updated_at is not None and int(updated_at) >= cutoff:
             continue
         source = Path(rollout_path)
-        if not source.exists():
-            continue
         try:
-            relative = canonical_path(source).relative_to(sessions_root_canonical)
-        except ValueError:
+            if source.is_symlink() or not source.is_file():
+                continue
+            canonical_source = source.resolve(strict=True)
+            relative = canonical_source.relative_to(sessions_root_canonical)
+            source_size = source.stat().st_size
+        except (OSError, ValueError):
             continue
         candidates.append(
-            SessionCandidate(source.stat().st_size, thread_id, title or "", source, relative, updated_at)
+            SessionCandidate(
+                source_size,
+                thread_id,
+                title,
+                source,
+                relative,
+                updated_at,
+                archived,
+                archived_at,
+            )
         )
     candidates.sort(key=lambda item: item.size, reverse=True)
     return candidates
 
 
+def session_source_matches_candidate(
+    item: SessionCandidate,
+    sessions_root: Path,
+) -> bool:
+    """Require the selected rollout to remain the same bounded regular-file candidate."""
+
+    try:
+        if item.source.is_symlink() or not item.source.is_file():
+            return False
+        canonical_root = sessions_root.resolve(strict=True)
+        canonical_source = item.source.resolve(strict=True)
+        return (
+            item.source.stat().st_size == item.size
+            and canonical_source.is_relative_to(canonical_root)
+            and canonical_source.relative_to(canonical_root) == item.relative
+        )
+    except (OSError, ValueError):
+        return False
+
+
+def atomic_replace_with_directory_fsync(source: Path, destination: Path) -> None:
+    """Rename one file durably without permitting a cross-device copy fallback."""
+
+    source_parent = source.parent
+    destination_parent = destination.parent
+    if source_parent.stat().st_dev != destination_parent.stat().st_dev:
+        raise RuntimeError("session move device mismatch")
+    os.replace(source, destination)
+    fsync_parent_directory(source)
+    fsync_parent_directory(destination)
+
+
 def archive_thread_row(
     cur: sqlite3.Cursor,
-    columns: set[str],
     *,
     rollout_path: str,
     archived_at: int,
-    thread_id: str,
-) -> None:
-    if {"archived", "archived_at"}.issubset(columns):
-        cur.execute(
-            "update threads set rollout_path=?, archived=1, archived_at=? where id=?",
-            (rollout_path, archived_at, thread_id),
+    candidate: SessionCandidate,
+    mutation_columns: StateMutationColumns,
+) -> sqlite3.Cursor:
+    selected_predicate = (
+        "id=? and title is ? and rollout_path=? and updated_at is ?"
+    )
+    selected_values: tuple[object, ...] = (
+        candidate.thread_id,
+        candidate.title,
+        str(candidate.source),
+        candidate.updated_at,
+    )
+    if "archived" in mutation_columns.archive_markers:
+        selected_predicate += " and archived is ?"
+        selected_values += (candidate.selected_archived,)
+    if "archived_at" in mutation_columns.archive_markers:
+        selected_predicate += " and archived_at is ?"
+        selected_values += (candidate.selected_archived_at,)
+    if {"archived", "archived_at"}.issubset(mutation_columns.archive_markers):
+        return cur.execute(
+            "update threads set rollout_path=?, archived=1, archived_at=? where "
+            + selected_predicate,
+            (rollout_path, archived_at, *selected_values),
         )
-    elif "archived" in columns:
-        cur.execute(
-            "update threads set rollout_path=?, archived=1 where id=?",
-            (rollout_path, thread_id),
+    if "archived" in mutation_columns.archive_markers:
+        return cur.execute(
+            "update threads set rollout_path=?, archived=1 where " + selected_predicate,
+            (rollout_path, *selected_values),
         )
-    elif "archived_at" in columns:
-        cur.execute(
-            "update threads set rollout_path=?, archived_at=? where id=?",
-            (rollout_path, archived_at, thread_id),
-        )
+    return cur.execute(
+        "update threads set rollout_path=?, archived_at=? where " + selected_predicate,
+        (rollout_path, archived_at, *selected_values),
+    )
+
+
+def archive_destination_parent_is_trusted(
+    destination: Path,
+    archive_root: Path,
+    *,
+    require_existing_parent: bool,
+) -> bool:
+    """Keep archive destinations inside real directories under the timestamped root."""
+
+    archive_parent = archive_root.parent
+    try:
+        if (
+            archive_parent.is_symlink()
+            or (archive_parent.exists() and not archive_parent.is_dir())
+            or archive_root.is_symlink()
+            or (archive_root.exists() and not archive_root.is_dir())
+        ):
+            return False
+        current = destination.parent
+        while True:
+            if os.path.lexists(current) and (
+                current.is_symlink() or not current.is_dir()
+            ):
+                return False
+            if current == archive_parent:
+                break
+            if current.parent == current:
+                return False
+            current = current.parent
+        if archive_root.exists():
+            resolved_root = archive_root.resolve(strict=True)
+            if require_existing_parent:
+                resolved_parent = destination.parent.resolve(strict=True)
+                return resolved_parent.is_relative_to(resolved_root)
+            existing_parent = destination.parent
+            while not existing_parent.exists():
+                existing_parent = existing_parent.parent
+            return existing_parent.resolve(strict=True).is_relative_to(resolved_root)
+        return destination.parent == archive_root or destination.parent.is_relative_to(archive_root)
+    except (OSError, RuntimeError):
+        return False
 
 
 def archive_sessions(
@@ -1975,17 +2650,24 @@ def archive_sessions(
     codex_home: Path,
     state_db: Path,
     backup_root: Path,
+    source_contract: StoreContract,
+    mutation_columns: StateMutationColumns,
     stamp: str,
     apply: bool,
     details: bool,
 ) -> ArchiveSessionsResult:
+    """Own each item's transaction, CAS, atomic rename, compensation, commit, and rollback."""
+
     total = sum(item.size for item in candidates)
     report(f"old_session_candidates {len(candidates)}")
     report(f"old_session_candidate_gb {gb(total)}")
     for index, item in enumerate(candidates[:10], start=1):
         label = f"session_{index:03d}"
         if details:
-            report(f"large_session_mb {mb(item.size)} {label} thread_id={item.thread_id} title={item.title[:70]}")
+            report(
+                f"large_session_mb {mb(item.size)} {label} "
+                f"thread_id={item.thread_id} title={(item.title or '')[:70]}"
+            )
         else:
             report(f"large_session_mb {mb(item.size)} {label}")
     if not apply:
@@ -1995,7 +2677,6 @@ def archive_sessions(
     manifest = backup_root / "moved-sessions.jsonl"
     now = int(time.time())
     cur = conn.cursor()
-    columns = table_columns(conn, "threads")
 
     current_pin_source = load_pinned_thread_ids(codex_home)
     block_reason = pin_source_block_reason(selected_pin_source, current_pin_source)
@@ -2005,85 +2686,521 @@ def archive_sessions(
     if not candidates:
         return ArchiveSessionsResult()
 
-    archive_root.mkdir(parents=True, exist_ok=True)
+    manifest_source_contract = manifest_contract_identity(source_contract)
+    archive_parent = archive_root.parent
+    if os.path.lexists(archive_root):
+        raise RuntimeError("session archive destination already exists")
+    if archive_parent.is_symlink() or (
+        archive_parent.exists() and not archive_parent.is_dir()
+    ):
+        raise RuntimeError("session archive root is untrusted")
+    if any(
+        not session_source_matches_candidate(item, source_contract.sessions_root)
+        for item in candidates
+    ):
+        raise RuntimeError("session archive source is untrusted")
+
+    destinations: list[Path] = []
+    destination_keys: set[Path] = set()
+    for item in candidates:
+        dest = archive_root / item.relative
+        destination_key = canonical_path(dest)
+        if (
+            destination_key in destination_keys
+            or dest.exists()
+            or dest.is_symlink()
+            or not archive_destination_parent_is_trusted(
+                dest,
+                archive_root,
+                require_existing_parent=False,
+            )
+        ):
+            raise RuntimeError("session archive destination already exists")
+        destination_keys.add(destination_key)
+        destinations.append(dest)
+
+    write_session_restore_script(
+        manifest,
+        state_db,
+        backup_root,
+        source_contract,
+        details=details,
+    )
+    for destination_parent in dict.fromkeys(dest.parent for dest in destinations):
+        create_directory_hierarchy_durably(destination_parent)
+        if not archive_destination_parent_is_trusted(
+            destination_parent / ".boundary-check",
+            archive_root,
+            require_existing_parent=True,
+        ):
+            raise RuntimeError("session archive destination changed after preflight")
     archived_count = 0
     must_stop_later_mutations = False
-    with manifest.open("w", encoding="utf-8") as handle:
-        for item in candidates:
-            dest = archive_root / item.relative
-            dest.parent.mkdir(parents=True, exist_ok=True)
+    journal = DurableManifestJournal(manifest, "session_archive")
+    for item, dest in zip(candidates, destinations, strict=True):
+        if not archive_destination_parent_is_trusted(
+            dest,
+            archive_root,
+            require_existing_parent=False,
+        ):
+            raise RuntimeError("session archive destination changed after preflight")
+        if not archive_destination_parent_is_trusted(
+            dest,
+            archive_root,
+            require_existing_parent=True,
+        ):
+            raise RuntimeError("session archive destination changed after preflight")
+        if item.source.parent.stat().st_dev != dest.parent.stat().st_dev:
+            raise RuntimeError("session move device mismatch")
 
-            current_pin_source = load_pinned_thread_ids(codex_home)
-            block_reason = pin_source_block_reason(selected_pin_source, current_pin_source)
-            if block_reason is not None:
-                report(f"mutation_phase_blocked phase=old_session_archive reason={block_reason}")
-                must_stop_later_mutations = True
-                break
+        current_pin_source = load_pinned_thread_ids(codex_home)
+        block_reason = pin_source_block_reason(selected_pin_source, current_pin_source)
+        if block_reason is not None:
+            report(f"mutation_phase_blocked phase=old_session_archive reason={block_reason}")
+            must_stop_later_mutations = True
+            break
+        if dest.exists() or dest.is_symlink():
+            raise RuntimeError("session archive destination appeared after preflight")
 
-            shutil.move(str(item.source), str(dest))
-            record = {
+        conn.execute("begin immediate")
+        moved = False
+        try:
+            selected_columns = ["title", "rollout_path", "updated_at"]
+            expected_row: list[object] = [
+                item.title,
+                str(item.source),
+                item.updated_at,
+            ]
+            if "archived" in mutation_columns.archive_markers:
+                selected_columns.append("archived")
+                expected_row.append(item.selected_archived)
+            if "archived_at" in mutation_columns.archive_markers:
+                selected_columns.append("archived_at")
+                expected_row.append(item.selected_archived_at)
+            selected_row = cur.execute(
+                "select " + ", ".join(selected_columns) + " from threads where id=?",
+                (item.thread_id,),
+            ).fetchone()
+            if selected_row != tuple(expected_row):
+                raise RuntimeError("session archive row state changed")
+
+            record = journal.prepare({
+                "source_contract": manifest_source_contract,
                 "thread_id": item.thread_id,
                 "bytes": item.size,
                 "from": str(item.source),
                 "to": str(dest),
-            }
-            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
-            archive_thread_row(cur, columns, rollout_path=str(dest), archived_at=now, thread_id=item.thread_id)
-            archived_count += 1
+                "old_archived": item.selected_archived,
+                "new_archived": (
+                    1 if "archived" in mutation_columns.archive_markers else None
+                ),
+                "old_archived_at": item.selected_archived_at,
+                "new_archived_at": (
+                    now if "archived_at" in mutation_columns.archive_markers else None
+                ),
+            })
+            if not session_source_matches_candidate(item, source_contract.sessions_root):
+                raise RuntimeError("session archive source changed after preflight")
+            if (
+                archive_parent.is_symlink()
+                or archive_root.is_symlink()
+                or not archive_destination_parent_is_trusted(
+                    dest,
+                    archive_root,
+                    require_existing_parent=True,
+                )
+            ):
+                raise RuntimeError("session archive root changed after preflight")
+            atomic_replace_with_directory_fsync(item.source, dest)
+            moved = True
+            cursor = archive_thread_row(
+                cur,
+                rollout_path=str(dest),
+                archived_at=now,
+                candidate=item,
+                mutation_columns=mutation_columns,
+            )
+            if cursor.rowcount != 1:
+                raise RuntimeError("session archive row state changed")
+            conn.commit()
+        except BaseException:
+            compensation_error = None
+            if moved:
+                try:
+                    if item.source.exists() or item.source.is_symlink():
+                        raise FileExistsError("session archive source appeared during rollback")
+                    if not dest.is_file() or dest.is_symlink():
+                        raise FileNotFoundError("session archive destination missing during rollback")
+                    atomic_replace_with_directory_fsync(dest, item.source)
+                except BaseException as error:
+                    compensation_error = error
+            conn.rollback()
+            if compensation_error is not None:
+                raise RuntimeError("session archive move compensation failed") from compensation_error
+            raise
+        journal.complete(record)
+        archived_count += 1
 
     if archived_count:
-        write_session_restore_script(manifest, state_db, backup_root, details=details)
         report_artifact("archived_sessions_root", archive_root, details)
         report_artifact("archived_sessions_manifest", manifest, details)
     return ArchiveSessionsResult(archived_count, must_stop_later_mutations)
+
+
+def _render_session_restore_path_validation() -> str:
+    return '''
+required_item_keys = {
+    "thread_id",
+    "from",
+    "to",
+    "bytes",
+    "old_archived",
+    "new_archived",
+    "old_archived_at",
+    "new_archived_at",
+}
+required_session_capabilities = {"threads", "rollout-contained"}
+if (
+    not required_session_capabilities.issubset(source_contract["capabilities"])
+    or not required_session_capabilities.issubset(target_capabilities)
+    or not any(
+        capability.startswith("archive:")
+        for capability in source_contract["capabilities"]
+    )
+):
+    abort_preflight("target_contract_incompatible")
+
+target_home = resolved_db.parent.parent if resolved_db.parent.name == "sqlite" else resolved_db.parent
+try:
+    target_sessions_root = (target_home / "sessions").resolve(strict=True)
+    embedded_sessions_root = Path(source_contract["sessions_root"]).resolve(strict=True)
+except OSError:
+    abort_preflight("target_contract_incompatible")
+if target_sessions_root != embedded_sessions_root:
+    abort_preflight("target_contract_incompatible")
+
+def real_directory_identity(path):
+    try:
+        metadata = path.lstat()
+    except OSError:
+        return None
+    if stat.S_ISLNK(metadata.st_mode) or not stat.S_ISDIR(metadata.st_mode):
+        return None
+    return (metadata.st_dev, metadata.st_ino)
+
+def bounded_real_parent(path, root):
+    if not path.is_absolute():
+        return False
+    root_identity = real_directory_identity(root)
+    if root_identity is None:
+        return False
+    current = path.parent
+    try:
+        resolved_root = root.resolve(strict=True)
+        while True:
+            metadata = current.lstat()
+            if stat.S_ISLNK(metadata.st_mode) or not stat.S_ISDIR(metadata.st_mode):
+                return False
+            if current.resolve(strict=True) == resolved_root:
+                break
+            if current.parent == current:
+                return False
+            current = current.parent
+        return path.parent.resolve(strict=True).is_relative_to(resolved_root)
+    except OSError:
+        return False
+
+def confined_member(path, root):
+    if path.is_symlink() or not bounded_real_parent(path, root):
+        return False
+    return True
+
+def regular_file_identity(path):
+    try:
+        metadata = path.lstat()
+    except OSError:
+        return None
+    if stat.S_ISLNK(metadata.st_mode) or not stat.S_ISREG(metadata.st_mode):
+        return None
+    return (metadata.st_dev, metadata.st_ino, metadata.st_size)
+
+def fsync_directory(directory):
+    descriptor = os.open(directory, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+def atomic_session_replace(source, destination):
+    if source.parent.stat().st_dev != destination.parent.stat().st_dev:
+        raise OSError("session move device mismatch")
+    os.replace(source, destination)
+    fsync_directory(source.parent)
+    fsync_directory(destination.parent)
+
+sessions_root = Path(source_contract["sessions_root"])
+archived_sessions_root = sessions_root.parent / "archived_sessions"
+sessions_root_identity = real_directory_identity(sessions_root)
+archived_sessions_root_identity = real_directory_identity(archived_sessions_root)
+if sessions_root_identity is None or archived_sessions_root_identity is None:
+    abort_preflight("manifest_path_untrusted")
+
+'''.removesuffix("\n")
+
+
+def _render_session_restore_item_preflight() -> str:
+    return '''restore_items = []
+has_archived = "archive:archived" in source_contract["capabilities"]
+has_archived_at = "archive:archived_at" in source_contract["capabilities"]
+for rec in records:
+    if not required_item_keys.issubset(rec) or not (
+        isinstance(rec["thread_id"], str)
+        and isinstance(rec["from"], str)
+        and isinstance(rec["to"], str)
+        and isinstance(rec["bytes"], int)
+        and not isinstance(rec["bytes"], bool)
+        and rec["bytes"] >= 0
+        and (
+            rec["old_archived"] is None
+            or (isinstance(rec["old_archived"], int) and not isinstance(rec["old_archived"], bool))
+        )
+        and (
+            rec["new_archived"] is None
+            or (isinstance(rec["new_archived"], int) and not isinstance(rec["new_archived"], bool))
+        )
+        and (
+            rec["old_archived_at"] is None
+            or (isinstance(rec["old_archived_at"], int) and not isinstance(rec["old_archived_at"], bool))
+        )
+        and (
+            rec["new_archived_at"] is None
+            or (isinstance(rec["new_archived_at"], int) and not isinstance(rec["new_archived_at"], bool))
+        )
+    ):
+        abort_preflight("manifest_item_fields_missing")
+    archived_source = Path(rec["to"])
+    original_destination = Path(rec["from"])
+    if (
+        not confined_member(original_destination, sessions_root)
+        or not confined_member(archived_source, archived_sessions_root)
+    ):
+        abort_preflight("manifest_path_untrusted")
+
+    archived_source_identity = regular_file_identity(archived_source)
+    original_source_identity = regular_file_identity(original_destination)
+    source_is_archived = archived_source_identity is not None
+    source_is_original = original_source_identity is not None
+    if source_is_archived and source_is_original:
+        abort_preflight("destination_exists")
+    if not source_is_archived and not source_is_original:
+        abort_preflight("archived_source_missing")
+    source_identity = (
+        archived_source_identity if source_is_archived else original_source_identity
+    )
+    assert source_identity is not None
+    if source_identity[2] != rec["bytes"]:
+        abort_preflight("archived_source_size_mismatch")
+
+    row = validation_conn.execute(
+        "select rollout_path, "
+        + ("archived" if has_archived else "NULL")
+        + ", "
+        + ("archived_at" if has_archived_at else "NULL")
+        + " from threads where id=?",
+        (rec["thread_id"],),
+    ).fetchone()
+    if row is None:
+        abort_preflight("thread_row_missing")
+    rollout_path, archived, archived_at = row
+    active_state = (
+        rollout_path == str(original_destination)
+        and (not has_archived or archived == rec["old_archived"])
+        and (not has_archived_at or archived_at == rec["old_archived_at"])
+    )
+    archived_state = (
+        rollout_path == str(archived_source)
+        and (not has_archived or archived == rec["new_archived"])
+        and (not has_archived_at or archived_at == rec["new_archived_at"])
+    )
+    if not active_state and not archived_state:
+        abort_preflight("thread_state_incompatible")
+    restore_items.append(
+        (
+            rec,
+            archived_source,
+            original_destination,
+            source_is_archived,
+            not active_state,
+            row,
+            source_identity,
+        )
+    )
+
+
+'''.removesuffix("\n")
+
+
+def _render_session_restore_write_phase() -> str:
+    return '''conn = open_target_for_write()
+completed_moves = []
+try:
+    conn.execute("begin immediate")
+    if (
+        real_directory_identity(sessions_root) != sessions_root_identity
+        or real_directory_identity(archived_sessions_root) != archived_sessions_root_identity
+    ):
+        abort("manifest_path_untrusted")
+    for (
+        rec,
+        archived_source,
+        original_destination,
+        needs_move,
+        _needs_update,
+        validated_row,
+        source_identity,
+    ) in restore_items:
+        live_row = conn.execute(
+            "select rollout_path, "
+            + ("archived" if has_archived else "NULL")
+            + ", "
+            + ("archived_at" if has_archived_at else "NULL")
+            + " from threads where id=?",
+            (rec["thread_id"],),
+        ).fetchone()
+        current_source = archived_source if needs_move else original_destination
+        if live_row != validated_row:
+            abort("thread_state_incompatible")
+        if (
+            not bounded_real_parent(original_destination, sessions_root)
+            or not bounded_real_parent(archived_source, archived_sessions_root)
+            or regular_file_identity(current_source) != source_identity
+        ):
+            abort("manifest_path_untrusted")
+        if needs_move and os.path.lexists(original_destination):
+            abort("destination_exists")
+        if (
+            needs_move
+            and archived_source.parent.stat().st_dev
+            != original_destination.parent.stat().st_dev
+        ):
+            abort("session_move_device_mismatch")
+
+    for (
+        rec,
+        archived_source,
+        original_destination,
+        needs_move,
+        needs_update,
+        validated_row,
+        source_identity,
+    ) in restore_items:
+        if needs_move:
+            if (
+                real_directory_identity(sessions_root) != sessions_root_identity
+                or real_directory_identity(archived_sessions_root)
+                != archived_sessions_root_identity
+                or not bounded_real_parent(original_destination, sessions_root)
+                or not bounded_real_parent(archived_source, archived_sessions_root)
+                or regular_file_identity(archived_source) != source_identity
+            ):
+                abort("manifest_path_untrusted")
+            if os.path.lexists(original_destination):
+                abort("destination_exists")
+            if (
+                archived_source.parent.stat().st_dev
+                != original_destination.parent.stat().st_dev
+            ):
+                abort("session_move_device_mismatch")
+            try:
+                atomic_session_replace(archived_source, original_destination)
+            except OSError:
+                abort("session_move_failed")
+            completed_moves.append((original_destination, archived_source))
+        if not needs_update:
+            continue
+        _rollout_path, archived, archived_at = validated_row
+        if has_archived and has_archived_at:
+            cursor = conn.execute(
+                "update threads set rollout_path=?, archived=?, archived_at=? "
+                "where id=? and rollout_path=? and archived is ? and archived_at is ?",
+                (
+                    str(original_destination),
+                    rec["old_archived"],
+                    rec["old_archived_at"],
+                    rec["thread_id"],
+                    str(archived_source),
+                    rec["new_archived"],
+                    rec["new_archived_at"],
+                ),
+            )
+        elif has_archived:
+            cursor = conn.execute(
+                "update threads set rollout_path=?, archived=? "
+                "where id=? and rollout_path=? and archived is ?",
+                (
+                    str(original_destination),
+                    rec["old_archived"],
+                    rec["thread_id"],
+                    str(archived_source),
+                    rec["new_archived"],
+                ),
+            )
+        else:
+            cursor = conn.execute(
+                "update threads set rollout_path=?, archived_at=? "
+                "where id=? and rollout_path=? and archived_at is ?",
+                (
+                    str(original_destination),
+                    rec["old_archived_at"],
+                    rec["thread_id"],
+                    str(archived_source),
+                    rec["new_archived_at"],
+                ),
+            )
+        if cursor.rowcount != 1:
+            abort("thread_state_incompatible")
+    conn.commit()
+except BaseException:
+    compensation_error = None
+    for original_destination, archived_source in reversed(completed_moves):
+        try:
+            if archived_source.exists() or archived_source.is_symlink():
+                raise FileExistsError("archive destination appeared during rollback")
+            atomic_session_replace(original_destination, archived_source)
+        except BaseException as error:
+            compensation_error = error
+            break
+    conn.rollback()
+    conn.close()
+    if compensation_error is not None:
+        raise SystemExit("restore blocked: session_rollback_failed") from compensation_error
+    raise
+else:
+    conn.close()
+'''
 
 
 def write_session_restore_script(
     manifest: Path,
     state_db: Path,
     backup_root: Path,
+    source_contract: StoreContract,
     *,
     details: bool = False,
 ) -> None:
     restore = backup_root / "restore-sessions.py"
-    restore.write_text(
-        f'''import json
-import shutil
-import sqlite3
-from pathlib import Path
-
-manifest = Path({str(manifest)!r})
-db = Path({str(state_db)!r})
-conn = sqlite3.connect(db)
-conn.execute("pragma busy_timeout=10000")
-columns = {{row[1] for row in conn.execute('pragma table_info("threads")')}}
-for line in manifest.read_text(encoding="utf-8").splitlines():
-    rec = json.loads(line)
-    src = Path(rec["to"])
-    dest = Path(rec["from"])
-    if src.exists():
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(src), str(dest))
-    if rec.get("thread_id"):
-        if {{"archived", "archived_at"}}.issubset(columns):
-            conn.execute(
-                "update threads set rollout_path=?, archived=0, archived_at=NULL where id=?",
-                (str(dest), rec["thread_id"]),
-            )
-        elif "archived" in columns:
-            conn.execute(
-                "update threads set rollout_path=?, archived=0 where id=?",
-                (str(dest), rec["thread_id"]),
-            )
-        elif "archived_at" in columns:
-            conn.execute(
-                "update threads set rollout_path=?, archived_at=NULL where id=?",
-                (str(dest), rec["thread_id"]),
-            )
-conn.commit()
-conn.close()
-''',
-        encoding="utf-8",
+    prelude = render_restore_contract_prelude(
+        manifest,
+        state_db,
+        "session_archive",
+        source_contract,
+    )
+    path_validation = _render_session_restore_path_validation()
+    item_preflight = _render_session_restore_item_preflight()
+    write_phase = _render_session_restore_write_phase()
+    write_text_durably(
+        restore,
+        prelude + path_validation + item_preflight + write_phase,
     )
     report_artifact("session_restore_script", restore, details)
 
@@ -2256,11 +3373,14 @@ def state_writer_fingerprint(
     contract: StoreContract,
     inventory: RuntimeInventory,
 ) -> tuple[object, ...] | None:
-    if not contract.supported:
+    if not contract.supported or contract.state is None:
         return None
     return (
         contract.state_identity,
         canonical_path(contract.sessions_root),
+        contract.state.migration_version,
+        contract.state.tables,
+        contract.state.capabilities,
         inventory.writer_fingerprint,
     )
 
@@ -2548,8 +3668,10 @@ def run(args: argparse.Namespace) -> int:
         if normalize_apply:
             conn.commit()
 
+        mutation_columns = state_mutation_columns(observed_contract)
         report_thread_metadata_bloat(
             conn,
+            mutation_columns,
             title_limit=args.thread_title_limit,
             preview_limit=args.thread_preview_limit,
         )
@@ -2568,28 +3690,19 @@ def run(args: argparse.Namespace) -> int:
                 return 130
             decision, observed_contract = phase_refresh
         metadata_apply = decision.apply_state and args.repair_thread_metadata_bloat
+        mutation_columns = state_mutation_columns(observed_contract)
         repair_thread_metadata_bloat(
             conn,
             state_db,
             backup_root,
+            observed_contract,
+            mutation_columns,
             apply=metadata_apply,
             details=args.details,
             title_limit=args.thread_title_limit,
             preview_limit=args.thread_preview_limit,
         )
-        if metadata_apply:
-            conn.commit()
-
         selected_pin_source = load_pinned_thread_ids(codex_home)
-        if selected_pin_source.ok:
-            candidates = active_session_candidates(
-                conn,
-                selected_pin_source.pinned_thread_ids,
-                contract.sessions_root,
-                args.archive_older_than_days,
-            )
-        else:
-            candidates = []
         if decision.apply_maintenance:
             phase_refresh = refresh_phase_authority(
                 "old_session_archive",
@@ -2603,6 +3716,17 @@ def run(args: argparse.Namespace) -> int:
                 conn.close()
                 return 130
             decision, observed_contract = phase_refresh
+        mutation_columns = state_mutation_columns(observed_contract)
+        if selected_pin_source.ok:
+            candidates = active_session_candidates(
+                conn,
+                selected_pin_source.pinned_thread_ids,
+                observed_contract.sessions_root,
+                args.archive_older_than_days,
+                mutation_columns,
+            )
+        else:
+            candidates = []
         session_apply = decision.apply_maintenance
         archive_result = archive_sessions(
             conn,
@@ -2611,12 +3735,12 @@ def run(args: argparse.Namespace) -> int:
             codex_home,
             state_db,
             backup_root,
+            observed_contract,
+            mutation_columns,
             stamp,
             session_apply,
             args.details,
         )
-        if archive_result.archived_count:
-            conn.commit()
         if archive_result.must_stop_later_mutations:
             decision = latch_mutations_after_backup(
                 decision,

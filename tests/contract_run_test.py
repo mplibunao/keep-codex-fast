@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import importlib.util
 import io
 import os
 import sqlite3
@@ -22,19 +21,15 @@ if str(TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(TESTS_DIR))
 import contract_test as fixtures  # noqa: E402
 from tree_snapshot import iter_tree_entries  # noqa: E402
+from test_support import install_live_probe_tripwires, load_keep_codex_fast  # noqa: E402
 
-SCRIPT = ROOT / "scripts" / "keep_codex_fast.py"
 
 
 SnapshotEntry = tuple[str, int, int, bytes, tuple[str, ...]]
 
 
 def load_module():
-    spec = importlib.util.spec_from_file_location("keep_codex_fast_contract_run", SCRIPT)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    assert spec.loader is not None
-    spec.loader.exec_module(module)
+    module = load_keep_codex_fast("keep_codex_fast_contract_run")
     fixture_executable = Path("/fixture/ChatGPT.app/Contents/MacOS/ChatGPT")
     fixture_inventory = module.RuntimeInventory(
         (
@@ -55,9 +50,7 @@ def load_module():
     module.wait_for_process_change = lambda inventory: (_ for _ in ()).throw(
         AssertionError("contract tests must never enter the live wait path")
     )
-    module.subprocess.check_output = lambda *args, **kwargs: (_ for _ in ()).throw(
-        AssertionError("contract tests must never invoke a live subprocess probe")
-    )
+    install_live_probe_tripwires(module, "contract tests")
     module.top_node_processes = lambda details=False: module.report("top_node_processes stubbed")
     module.now_stamp = lambda: "20260712-120000"
     return module
@@ -505,7 +498,7 @@ def assert_run_uses_contract_sessions_root() -> None:
         backup_root = root / "unused-backup"
         module = load_module()
         original_discover = module.discover_store_contract
-        observed: dict[str, Path] = {}
+        observed: dict[str, object] = {}
 
         def alternate_contract(home: Path):
             return replace(
@@ -513,8 +506,15 @@ def assert_run_uses_contract_sessions_root() -> None:
                 sessions_root=alternate_sessions_root,
             )
 
-        def session_candidates(conn, pinned: frozenset[str], sessions_root: Path, days: int):
+        def session_candidates(
+            conn,
+            pinned: frozenset[str],
+            sessions_root: Path,
+            days: int,
+            mutation_columns,
+        ):
             observed["sessions"] = sessions_root
+            observed["mutation_columns"] = mutation_columns
             return []
 
         module.discover_store_contract = alternate_contract
@@ -522,7 +522,12 @@ def assert_run_uses_contract_sessions_root() -> None:
         output = run_capture(module, make_args(codex_home, backup_root, "report"))
 
         assert "store_contract status=supported" in output
-        assert observed == {"sessions": alternate_sessions_root}
+        assert observed == {
+            "sessions": alternate_sessions_root,
+            "mutation_columns": module.state_mutation_columns(
+                alternate_contract(codex_home)
+            ),
+        }
         assert str(alternate_sessions_root) not in output
         assert not backup_root.exists()
 

@@ -4,25 +4,20 @@
 from __future__ import annotations
 
 import contextlib
-import importlib.util
 import io
 import os
 import plistlib
-import sys
 import tempfile
 from dataclasses import FrozenInstanceError, replace
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPT = ROOT / "scripts" / "keep_codex_fast.py"
+from test_support import install_live_probe_tripwires, load_keep_codex_fast  # noqa: E402
 
 
 def load_module():
-    spec = importlib.util.spec_from_file_location("keep_codex_fast_runtime", SCRIPT)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    assert spec.loader is not None
-    spec.loader.exec_module(module)
+    module = load_keep_codex_fast("keep_codex_fast_runtime")
+    install_live_probe_tripwires(module, "runtime discovery tests")
     return module
 
 

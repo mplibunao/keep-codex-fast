@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import contextlib
-import importlib.util
 import io
 import os
 import sqlite3
@@ -14,9 +13,9 @@ from dataclasses import replace
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPT = ROOT / "scripts" / "keep_codex_fast.py"
 sys.path.insert(0, str(ROOT / "tests"))
 import contract_test as state_fixtures  # noqa: E402
+from test_support import install_live_probe_tripwires, load_keep_codex_fast  # noqa: E402
 
 
 LOG_COLUMNS = {
@@ -36,11 +35,8 @@ LOG_COLUMNS = {
 
 
 def load_module():
-    spec = importlib.util.spec_from_file_location("keep_codex_fast_logs", SCRIPT)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    assert spec.loader is not None
-    spec.loader.exec_module(module)
+    module = load_keep_codex_fast("keep_codex_fast_logs")
+    install_live_probe_tripwires(module, "log contract tests")
     return module
 
 
