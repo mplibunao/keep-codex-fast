@@ -513,7 +513,7 @@ def assert_run_uses_contract_sessions_root() -> None:
                 sessions_root=alternate_sessions_root,
             )
 
-        def session_candidates(conn, home: Path, sessions_root: Path, days: int):
+        def session_candidates(conn, pinned: frozenset[str], sessions_root: Path, days: int):
             observed["sessions"] = sessions_root
             return []
 

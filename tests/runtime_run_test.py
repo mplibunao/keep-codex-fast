@@ -534,11 +534,12 @@ def assert_state_drift_latches_after_session_archive(module_factory) -> None:
         unknown_peer = home / "new-unclassified-peer.db"
 
         def archive_then_add_unknown_peer(*args, **kwargs):
-            original_archive_sessions(*args, **kwargs)
+            result = original_archive_sessions(*args, **kwargs)
             conn = sqlite3.connect(unknown_peer)
             conn.execute("create table unexpected_catalog (id integer)")
             conn.commit()
             conn.close()
+            return result
 
         module.archive_sessions = archive_then_add_unknown_peer
         result, output = capture_run(module, run_fixtures.make_args(home, backup, "apply"))
@@ -649,6 +650,49 @@ def assert_mutation_decision_is_frozen(module_factory) -> None:
         pass
 
 
+def assert_mutation_latch_preserves_or_replaces_process_status(module_factory) -> None:
+    module = module_factory()
+    original = module.MutationDecision(
+        requested_mode="apply",
+        effective_mode="apply",
+        state_authorized=True,
+        runtime_authorized=True,
+        process_status="blocked",
+        perform_backup=True,
+        apply_state=True,
+        apply_maintenance=True,
+        rotate_log_family=True,
+    )
+
+    preserved = module.latch_mutations_after_backup(
+        original,
+        reason="old_session_archive_pin_source_changed",
+    )
+    replaced = module.latch_mutations_after_backup(
+        original,
+        reason="process_probe_failed_after_backup",
+        process_status="probe_failed",
+    )
+
+    assert original.effective_mode == "apply"
+    assert original.apply_state and original.apply_maintenance and original.rotate_log_family
+    assert preserved.process_status == "blocked"
+    assert replaced.process_status == "probe_failed"
+    for result, reason in (
+        (preserved, "old_session_archive_pin_source_changed"),
+        (replaced, "process_probe_failed_after_backup"),
+    ):
+        assert result.requested_mode == original.requested_mode
+        assert result.state_authorized == original.state_authorized
+        assert result.runtime_authorized == original.runtime_authorized
+        assert result.effective_mode == "backup-only"
+        assert result.perform_backup
+        assert not result.apply_state
+        assert not result.apply_maintenance
+        assert not result.rotate_log_family
+        assert result.blocked_reason == reason
+
+
 def main() -> None:
     assert_blocked_and_failed_degrade(load_module)
     assert_wait_refresh_order_and_version_drift(load_module)
@@ -662,6 +706,7 @@ def main() -> None:
     assert_phase_gate_interrupt_returns_130(load_module)
     assert_version_and_path_redaction(load_module)
     assert_mutation_decision_is_frozen(load_module)
+    assert_mutation_latch_preserves_or_replaces_process_status(load_module)
     print("runtime run tests passed")
 
 

@@ -113,6 +113,26 @@ class SessionCandidate:
     updated_at: int | None
 
 
+@dataclass(frozen=True)
+class PinSourceReadResult:
+    status: str
+    ordered_thread_ids: tuple[str, ...] = ()
+
+    @property
+    def ok(self) -> bool:
+        return self.status == "ok"
+
+    @property
+    def pinned_thread_ids(self) -> frozenset[str]:
+        return frozenset(self.ordered_thread_ids)
+
+
+@dataclass(frozen=True)
+class ArchiveSessionsResult:
+    archived_count: int = 0
+    must_stop_later_mutations: bool = False
+
+
 @dataclass
 class ThreadMetadataRepair:
     thread_id: str
@@ -777,13 +797,42 @@ def backup_metadata(
     require_store_identity(state_db, expected_identity)
 
 
-def load_pinned(codex_home: Path) -> set[str]:
+def load_pinned_thread_ids(codex_home: Path) -> PinSourceReadResult:
     path = codex_home / ".codex-global-state.json"
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        return set(data.get("pinned-thread-ids", []))
-    except Exception:
-        return set()
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return PinSourceReadResult("missing")
+    except (OSError, UnicodeError):
+        return PinSourceReadResult("unreadable")
+
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        return PinSourceReadResult("malformed")
+    if not isinstance(data, dict):
+        return PinSourceReadResult("wrong_type")
+    if "pinned-thread-ids" not in data:
+        return PinSourceReadResult("field_missing")
+    ordered_thread_ids = data["pinned-thread-ids"]
+    if not isinstance(ordered_thread_ids, list) or any(
+        not isinstance(item, str) for item in ordered_thread_ids
+    ):
+        return PinSourceReadResult("wrong_type")
+    return PinSourceReadResult("ok", tuple(ordered_thread_ids))
+
+
+def pin_source_block_reason(
+    selected: PinSourceReadResult,
+    current: PinSourceReadResult,
+) -> str | None:
+    if not selected.ok:
+        return f"pin_source_{selected.status}"
+    if not current.ok:
+        return f"pin_source_{current.status}"
+    if current.ordered_thread_ids != selected.ordered_thread_ids:
+        return "pin_source_changed"
+    return None
 
 
 def normalize_extended_path(value: str) -> str:
@@ -1858,7 +1907,7 @@ def normalize_sqlite_paths(conn: sqlite3.Connection, apply: bool) -> int:
 
 def active_session_candidates(
     conn: sqlite3.Connection,
-    codex_home: Path,
+    pinned_thread_ids: frozenset[str],
     sessions_root: Path,
     archive_older_than_days: int,
 ) -> list[SessionCandidate]:
@@ -1868,13 +1917,12 @@ def active_session_candidates(
     archived_expr = active_unarchived_expr(columns)
     sessions_root_canonical = canonical_path(sessions_root)
     cutoff = int((datetime.now() - timedelta(days=archive_older_than_days)).timestamp())
-    pinned = load_pinned(codex_home)
     rows = conn.execute(
         f"select id, title, rollout_path, updated_at from threads where {archived_expr}"
     ).fetchall()
     candidates: list[SessionCandidate] = []
     for thread_id, title, rollout_path, updated_at in rows:
-        if thread_id in pinned or not rollout_path:
+        if thread_id in pinned_thread_ids or not rollout_path:
             continue
         if updated_at is not None and int(updated_at) >= cutoff:
             continue
@@ -1920,13 +1968,14 @@ def archive_thread_row(
 def archive_sessions(
     conn: sqlite3.Connection,
     candidates: list[SessionCandidate],
+    selected_pin_source: PinSourceReadResult,
     codex_home: Path,
     state_db: Path,
     backup_root: Path,
     stamp: str,
     apply: bool,
     details: bool,
-) -> None:
+) -> ArchiveSessionsResult:
     total = sum(item.size for item in candidates)
     report(f"old_session_candidates {len(candidates)}")
     report(f"old_session_candidate_gb {gb(total)}")
@@ -1936,19 +1985,38 @@ def archive_sessions(
             report(f"large_session_mb {mb(item.size)} {label} thread_id={item.thread_id} title={item.title[:70]}")
         else:
             report(f"large_session_mb {mb(item.size)} {label}")
-    if not apply or not candidates:
-        return
+    if not apply:
+        return ArchiveSessionsResult()
 
     archive_root = codex_home / "archived_sessions" / f"keep-codex-fast-{stamp}"
     manifest = backup_root / "moved-sessions.jsonl"
-    archive_root.mkdir(parents=True, exist_ok=True)
     now = int(time.time())
     cur = conn.cursor()
     columns = table_columns(conn, "threads")
+
+    current_pin_source = load_pinned_thread_ids(codex_home)
+    block_reason = pin_source_block_reason(selected_pin_source, current_pin_source)
+    if block_reason is not None:
+        report(f"mutation_phase_blocked phase=old_session_archive reason={block_reason}")
+        return ArchiveSessionsResult()
+    if not candidates:
+        return ArchiveSessionsResult()
+
+    archive_root.mkdir(parents=True, exist_ok=True)
+    archived_count = 0
+    must_stop_later_mutations = False
     with manifest.open("w", encoding="utf-8") as handle:
         for item in candidates:
             dest = archive_root / item.relative
             dest.parent.mkdir(parents=True, exist_ok=True)
+
+            current_pin_source = load_pinned_thread_ids(codex_home)
+            block_reason = pin_source_block_reason(selected_pin_source, current_pin_source)
+            if block_reason is not None:
+                report(f"mutation_phase_blocked phase=old_session_archive reason={block_reason}")
+                must_stop_later_mutations = True
+                break
+
             shutil.move(str(item.source), str(dest))
             record = {
                 "thread_id": item.thread_id,
@@ -1958,9 +2026,13 @@ def archive_sessions(
             }
             handle.write(json.dumps(record, ensure_ascii=False) + "\n")
             archive_thread_row(cur, columns, rollout_path=str(dest), archived_at=now, thread_id=item.thread_id)
-    write_session_restore_script(manifest, state_db, backup_root, details=details)
-    report_artifact("archived_sessions_root", archive_root, details)
-    report_artifact("archived_sessions_manifest", manifest, details)
+            archived_count += 1
+
+    if archived_count:
+        write_session_restore_script(manifest, state_db, backup_root, details=details)
+        report_artifact("archived_sessions_root", archive_root, details)
+        report_artifact("archived_sessions_manifest", manifest, details)
+    return ArchiveSessionsResult(archived_count, must_stop_later_mutations)
 
 
 def write_session_restore_script(
@@ -2242,24 +2314,23 @@ def report_mutation_decision(decision: MutationDecision) -> None:
         report(f"mutation_blocked reason={decision.blocked_reason}")
 
 
-def downgrade_after_backup(
+def latch_mutations_after_backup(
     decision: MutationDecision,
-    process_probe: ProcessProbe,
     *,
-    reason: str | None = None,
+    reason: str,
+    process_status: str | None = None,
 ) -> MutationDecision:
-    if reason is None:
-        reason = (
-            "process_blocked_after_backup"
-            if process_probe.status == "blocked"
-            else "process_probe_failed_after_backup"
-        )
+    """Latch mutation off after backup.
+
+    Supplied process evidence replaces process_status; non-process triggers preserve it.
+    The latch is one-way and never re-enables mutation.
+    """
     return MutationDecision(
         requested_mode=decision.requested_mode,
         effective_mode="backup-only",
         state_authorized=decision.state_authorized,
         runtime_authorized=decision.runtime_authorized,
-        process_status=process_probe.status,
+        process_status=decision.process_status if process_status is None else process_status,
         perform_backup=True,
         apply_state=False,
         apply_maintenance=False,
@@ -2318,7 +2389,11 @@ def refresh_phase_authority(
     if reason is not None:
         report(f"mutation_phase_blocked phase={phase} reason={reason}")
         return (
-            downgrade_after_backup(decision, process_probe, reason=reason),
+            latch_mutations_after_backup(
+                decision,
+                reason=reason,
+                process_status=process_probe.status,
+            ),
             refreshed_contract,
         )
     return decision, refreshed_contract
@@ -2419,13 +2494,22 @@ def run(args: argparse.Namespace) -> int:
             refreshed_inventory,
         )
         if refreshed_fingerprint != state_writer_fingerprint(contract, inventory):
-            decision = downgrade_after_backup(
+            decision = latch_mutations_after_backup(
                 decision,
-                pre_mutation_probe,
                 reason="writer_or_state_changed_after_backup",
+                process_status=pre_mutation_probe.status,
             )
         elif pre_mutation_probe.status != "clear":
-            decision = downgrade_after_backup(decision, pre_mutation_probe)
+            reason = (
+                "process_blocked_after_backup"
+                if pre_mutation_probe.status == "blocked"
+                else "process_probe_failed_after_backup"
+            )
+            decision = latch_mutations_after_backup(
+                decision,
+                reason=reason,
+                process_status=pre_mutation_probe.status,
+            )
         contract = refreshed_contract
         inventory = refreshed_inventory
     report_mutation_decision(decision)
@@ -2493,6 +2577,16 @@ def run(args: argparse.Namespace) -> int:
         if metadata_apply:
             conn.commit()
 
+        selected_pin_source = load_pinned_thread_ids(codex_home)
+        if selected_pin_source.ok:
+            candidates = active_session_candidates(
+                conn,
+                selected_pin_source.pinned_thread_ids,
+                contract.sessions_root,
+                args.archive_older_than_days,
+            )
+        else:
+            candidates = []
         if decision.apply_maintenance:
             phase_refresh = refresh_phase_authority(
                 "old_session_archive",
@@ -2506,16 +2600,11 @@ def run(args: argparse.Namespace) -> int:
                 conn.close()
                 return 130
             decision, observed_contract = phase_refresh
-        candidates = active_session_candidates(
-            conn,
-            codex_home,
-            contract.sessions_root,
-            args.archive_older_than_days,
-        )
         session_apply = decision.apply_maintenance
-        archive_sessions(
+        archive_result = archive_sessions(
             conn,
             candidates,
+            selected_pin_source,
             codex_home,
             state_db,
             backup_root,
@@ -2523,8 +2612,13 @@ def run(args: argparse.Namespace) -> int:
             session_apply,
             args.details,
         )
-        if session_apply:
+        if archive_result.archived_count:
             conn.commit()
+        if archive_result.must_stop_later_mutations:
+            decision = latch_mutations_after_backup(
+                decision,
+                reason="old_session_archive_pin_source_changed",
+            )
 
         if decision.apply_state:
             phase_refresh = refresh_phase_authority(

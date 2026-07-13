@@ -79,7 +79,7 @@ If the user wants automation and the Codex app automation tool is available, cre
 ## What Apply Does
 
 - Backs up important metadata to `~/Documents/Codex/codex-backups/keep-codex-fast-*`.
-- Archives old non-pinned sessions to `~/.codex/archived_sessions/`.
+- Archives old non-pinned sessions to `~/.codex/archived_sessions/`. Session archival stops when `.codex-global-state.json` is missing or malformed. It also stops when `pinned-thread-ids` is missing or invalid, or when the pin source changes after selection.
 - Normalizes Windows extended paths like `\\?\C:\...` inside local SQLite text fields.
 - Rotates `logs_2.sqlite*` into `~/.codex/archived_logs/` only when above the threshold.
 - Reports heavy Node processes without killing them.

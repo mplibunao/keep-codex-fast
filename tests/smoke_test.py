@@ -13,6 +13,7 @@ import sqlite3
 import sys
 import tempfile
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 
@@ -403,7 +404,7 @@ def assert_session_alias_detection(module) -> None:
         try:
             candidates = module.active_session_candidates(
                 conn,
-                alias_home,
+                frozenset(),
                 alias_home / "sessions",
                 10,
             )
@@ -494,6 +495,277 @@ def assert_pinned_session_survives_old_session_archive(module) -> None:
         assert unpinned[1] is not None
         assert "archived_sessions" in unpinned[2]
         assert not paths["unpinned_rollout"].exists()
+
+
+@dataclass(frozen=True)
+class PinArchiveObservation:
+    output: str
+    paths: dict[str, Path]
+    backup: Path
+    archived_state: tuple[object, ...]
+    title: str
+    preview: str
+    sqlite_statements: frozenset[str]
+
+
+def _run_pin_archive_case(
+    module,
+    root: Path,
+    *,
+    initial_pin_bytes: bytes | None,
+    before_old_session_archive_refresh=None,
+    repair_metadata: bool = False,
+    trace_sqlite: bool = False,
+) -> PinArchiveObservation:
+    paths = make_fake_home(root)
+    pin_source = paths["codex_home"] / ".codex-global-state.json"
+    if initial_pin_bytes is None:
+        pin_source.unlink()
+    else:
+        pin_source.write_bytes(initial_pin_bytes)
+
+    backup = root / "backup-pin"
+    args = argparse.Namespace(
+        apply=True,
+        backup_only=False,
+        details=False,
+        wait_for_codex_exit=False,
+        codex_home=str(paths["codex_home"]),
+        backup_root=str(backup),
+        archive_older_than_days=10,
+        rotate_logs_above_mb=0,
+        thread_title_limit=120,
+        thread_preview_limit=240,
+        repair_thread_metadata_bloat=repair_metadata,
+    )
+
+    original_refresh = module.refresh_phase_authority
+    original_authorized_connect = module.sqlite_connect_authorized
+    sqlite_statements: list[str] = []
+
+    if before_old_session_archive_refresh is not None:
+        def refresh_with_pin_change(phase, *refresh_args, **refresh_kwargs):
+            if phase == "old_session_archive":
+                before_old_session_archive_refresh(pin_source)
+            return original_refresh(phase, *refresh_args, **refresh_kwargs)
+
+        module.refresh_phase_authority = refresh_with_pin_change
+
+    if trace_sqlite:
+        def tracked_authorized_connect(*connect_args, **connect_kwargs):
+            conn = original_authorized_connect(*connect_args, **connect_kwargs)
+            conn.set_trace_callback(sqlite_statements.append)
+            return conn
+
+        module.sqlite_connect_authorized = tracked_authorized_connect
+
+    output = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(output):
+            assert module.run(args) == 0
+    finally:
+        module.refresh_phase_authority = original_refresh
+        module.sqlite_connect_authorized = original_authorized_connect
+
+    conn = sqlite3.connect(paths["state_db"])
+    archived_state = conn.execute(
+        "select archived, archived_at, rollout_path from threads where id=?",
+        ("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",),
+    ).fetchone()
+    title, preview = conn.execute(
+        "select title, preview from threads where id=?",
+        ("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",),
+    ).fetchone()
+    conn.close()
+    assert archived_state is not None
+    return PinArchiveObservation(
+        output.getvalue(),
+        paths,
+        backup,
+        archived_state,
+        title,
+        preview,
+        frozenset(statement.strip().lower() for statement in sqlite_statements),
+    )
+
+
+def _assert_pin_archive_blocked(
+    observation: PinArchiveObservation,
+    expected_reason: str,
+) -> None:
+    paths = observation.paths
+    assert (
+        f"mutation_phase_blocked phase=old_session_archive reason={expected_reason}"
+        in observation.output
+    )
+    assert observation.archived_state == (0, None, str(paths["rollout"]))
+    assert paths["rollout"].exists()
+    assert not (paths["codex_home"] / "archived_sessions").exists()
+    assert not (observation.backup / "moved-sessions.jsonl").exists()
+    assert "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa" not in observation.output
+    assert str(paths["codex_home"]) not in observation.output
+
+
+def assert_invalid_pin_source_reads_block_old_session_archive(module) -> None:
+    invalid_cases = (
+        (None, "pin_source_missing"),
+        (b"{", "pin_source_malformed"),
+        (b"\xff", "pin_source_unreadable"),
+        (b"{}", "pin_source_field_missing"),
+        (b'{"pinned-thread-ids":"fixture"}', "pin_source_wrong_type"),
+        (b'{"pinned-thread-ids":[7]}', "pin_source_wrong_type"),
+    )
+    for initial_pin_bytes, expected_reason in invalid_cases:
+        with tempfile.TemporaryDirectory() as td:
+            observation = _run_pin_archive_case(
+                module,
+                Path(td),
+                initial_pin_bytes=initial_pin_bytes,
+            )
+            _assert_pin_archive_blocked(observation, expected_reason)
+            assert not observation.paths["log_file"].exists()
+
+
+def assert_pin_snapshot_changes_block_old_session_archive(module) -> None:
+    snapshot_changes = (
+        (
+            b'{"pinned-thread-ids":[]}',
+            ["aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"],
+        ),
+        (
+            json.dumps(
+                {
+                    "pinned-thread-ids": [
+                        "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+                        "cccccccc-cccc-cccc-cccc-cccccccccccc",
+                    ]
+                }
+            ).encode(),
+            [
+                "cccccccc-cccc-cccc-cccc-cccccccccccc",
+                "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+            ],
+        ),
+    )
+    for initial_pin_bytes, changed_ids in snapshot_changes:
+        def replace_pin_snapshot(pin_source, replacement=changed_ids):
+            pin_source.write_text(
+                json.dumps({"pinned-thread-ids": replacement}),
+                encoding="utf-8",
+            )
+
+        with tempfile.TemporaryDirectory() as td:
+            observation = _run_pin_archive_case(
+                module,
+                Path(td),
+                initial_pin_bytes=initial_pin_bytes,
+                before_old_session_archive_refresh=replace_pin_snapshot,
+            )
+            _assert_pin_archive_blocked(observation, "pin_source_changed")
+            assert not observation.paths["log_file"].exists()
+
+
+def assert_pin_archive_block_has_narrow_blast_radius(module) -> None:
+    with tempfile.TemporaryDirectory() as td:
+        observation = _run_pin_archive_case(
+            module,
+            Path(td),
+            initial_pin_bytes=b"[]",
+            repair_metadata=True,
+            trace_sqlite=True,
+        )
+
+        _assert_pin_archive_blocked(observation, "pin_source_wrong_type")
+        assert len(observation.title) <= 120 and len(observation.preview) <= 240
+        assert (observation.backup / "thread-metadata-repairs.jsonl").exists()
+        assert (observation.backup / "restore-thread-metadata.py").exists()
+        assert "pragma wal_checkpoint(truncate)" in observation.sqlite_statements
+        assert "pragma optimize" in observation.sqlite_statements
+        assert not observation.paths["log_file"].exists()
+
+
+def assert_per_move_pin_change_stops_later_mutations(module) -> None:
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        paths = make_pinned_session_home(root)
+        pin_source = paths["codex_home"] / ".codex-global-state.json"
+        pin_source.write_text('{"pinned-thread-ids":[]}', encoding="utf-8")
+        paths["unpinned_rollout"].write_bytes(b'{"type":"test"}\n' + (b"x" * 64))
+
+        backup = root / "backup-pin-per-move"
+        args = argparse.Namespace(
+            apply=True,
+            backup_only=False,
+            details=False,
+            wait_for_codex_exit=False,
+            codex_home=str(paths["codex_home"]),
+            backup_root=str(backup),
+            archive_older_than_days=10,
+            rotate_logs_above_mb=0,
+            thread_title_limit=120,
+            thread_preview_limit=240,
+            repair_thread_metadata_bloat=False,
+        )
+
+        original_move = module.shutil.move
+        original_latch = module.latch_mutations_after_backup
+        targeted_move_count = 0
+        latch_calls: list[tuple[str, str | None]] = []
+
+        def move_then_change_pin_source(source, destination):
+            nonlocal targeted_move_count
+            result = original_move(source, destination)
+            if Path(source) == paths["unpinned_rollout"] and targeted_move_count == 0:
+                targeted_move_count += 1
+                pin_source.write_text(
+                    json.dumps({"pinned-thread-ids": [paths["pinned_id"]]}),
+                    encoding="utf-8",
+                )
+            return result
+
+        def tracked_latch(decision, *, reason, process_status=None):
+            latch_calls.append((reason, process_status))
+            return original_latch(
+                decision,
+                reason=reason,
+                process_status=process_status,
+            )
+
+        module.shutil.move = move_then_change_pin_source
+        module.latch_mutations_after_backup = tracked_latch
+        output = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(output):
+                assert module.run(args) == 0
+        finally:
+            module.shutil.move = original_move
+            module.latch_mutations_after_backup = original_latch
+
+        conn = sqlite3.connect(paths["state_db"])
+        pinned = conn.execute(
+            "select archived, archived_at, rollout_path from threads where id=?",
+            (paths["pinned_id"],),
+        ).fetchone()
+        unpinned = conn.execute(
+            "select archived, archived_at, rollout_path from threads where id=?",
+            (paths["unpinned_id"],),
+        ).fetchone()
+        conn.close()
+
+        text = output.getvalue()
+        assert targeted_move_count == 1
+        assert latch_calls == [("old_session_archive_pin_source_changed", None)]
+        assert "mutation_phase_blocked phase=old_session_archive reason=pin_source_changed" in text
+        assert unpinned[0] == 1 and unpinned[1] is not None
+        assert "archived_sessions" in unpinned[2]
+        assert not paths["unpinned_rollout"].exists()
+        assert pinned == (0, None, str(paths["rollout"]))
+        assert paths["rollout"].exists()
+        assert len((backup / "moved-sessions.jsonl").read_text(encoding="utf-8").splitlines()) == 1
+        assert (backup / "restore-sessions.py").exists()
+        assert paths["log_file"].exists(), "later mutation phases must stay disabled"
+        assert "pre_sqlite_maintenance_refresh" not in text
+        assert "pre_log_rotation_refresh" not in text
 
 
 def assert_normal_apply_does_not_repair_thread_metadata(module) -> None:
@@ -1033,7 +1305,7 @@ def assert_archive_marker_matrix_consumers(module) -> None:
                 c.thread_id
                 for c in module.active_session_candidates(
                     conn,
-                    codex_home,
+                    frozenset(),
                     codex_home / "sessions",
                     10,
                 )
@@ -1078,6 +1350,10 @@ def main() -> int:
     assert_restore_scripts_handle_python_hostile_paths(module)
     assert_apply_mode(module)
     assert_pinned_session_survives_old_session_archive(module)
+    assert_invalid_pin_source_reads_block_old_session_archive(module)
+    assert_pin_snapshot_changes_block_old_session_archive(module)
+    assert_pin_archive_block_has_narrow_blast_radius(module)
+    assert_per_move_pin_change_stops_later_mutations(module)
     print("smoke tests passed")
     return 0
 

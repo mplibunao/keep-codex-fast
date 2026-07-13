@@ -197,7 +197,7 @@ python scripts/keep_codex_fast.py --apply --wait-for-codex-exit
 
 The skill can safely handle:
 
-- old non-pinned active sessions
+- old non-pinned active sessions; archival stops when `.codex-global-state.json` is missing or malformed. It also stops when `pinned-thread-ids` is missing or invalid, or when the pin source changes after selection
 - large `logs_2.sqlite*` files
 - Windows `\\?\C:\...` path mismatches in local SQLite text fields
 - oversized thread title and first-message preview metadata in `state_5.sqlite`, only with `--repair-thread-metadata-bloat`
