@@ -439,9 +439,6 @@ def assert_apply_mode(module) -> None:
         assert (backup / "moved-sessions.jsonl").exists()
         assert (backup / "thread-metadata-repairs.jsonl").exists()
         assert (backup / "moved-worktrees.jsonl").exists()
-        session_index = paths["codex_home"] / "session_index.jsonl"
-        assert session_index.exists()
-        assert "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa" in session_index.read_text(encoding="utf-8")
 
 
 def assert_pinned_session_survives_old_session_archive(module) -> None:
@@ -519,6 +516,9 @@ def assert_normal_apply_does_not_repair_thread_metadata(module) -> None:
 def assert_metadata_repair_only_mode(module) -> None:
     with tempfile.TemporaryDirectory() as td:
         paths = make_fake_home(Path(td))
+        session_index = paths["codex_home"] / "session_index.jsonl"
+        sentinel = b'{"fixture":"session-index-sentinel"}\n'
+        session_index.write_bytes(sentinel)
         backup = Path(td) / "backup-metadata-only"
         args = argparse.Namespace(
             apply=True,
@@ -554,10 +554,14 @@ def assert_metadata_repair_only_mode(module) -> None:
         assert paths["rollout"].exists()
         assert paths["worktree"].exists()
         assert paths["log_file"].exists()
+        assert session_index.read_bytes() == sentinel
         assert "DefinitelyMissingKeepCodexFast" in (paths["codex_home"] / "config.toml").read_text(
             encoding="utf-8"
         )
         assert (backup / "state_5.sqlite").exists()
+        backup_session_index = backup / "session_index.jsonl"
+        assert backup_session_index.exists()
+        assert backup_session_index.read_bytes() == sentinel
         assert (backup / "restore-thread-metadata.py").exists()
         assert (backup / "thread-metadata-repairs.jsonl").exists()
         assert not (backup / "restore-sessions.py").exists()
@@ -1008,7 +1012,6 @@ def assert_archive_marker_matrix_consumers(module) -> None:
                 module.report_thread_metadata_bloat(conn, title_limit=120, preview_limit=240)
                 module.repair_thread_metadata_bloat(
                     conn,
-                    codex_home,
                     paths["state_db"],
                     backup,
                     apply=False,

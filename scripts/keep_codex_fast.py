@@ -1599,18 +1599,6 @@ def bounded_text(value: str, limit: int) -> str:
     return text[: limit - 3].rstrip() + "..."
 
 
-def append_session_index_name(codex_home: Path, thread_id: str, name: str) -> None:
-    path = codex_home / "session_index.jsonl"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    entry = {
-        "id": thread_id,
-        "thread_name": name,
-        "updated_at": datetime.utcnow().isoformat(timespec="milliseconds") + "Z",
-    }
-    with path.open("a", encoding="utf-8") as handle:
-        handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
-
-
 def report_thread_metadata_bloat(
     conn: sqlite3.Connection,
     *,
@@ -1680,7 +1668,6 @@ def report_thread_metadata_bloat(
 
 def repair_thread_metadata_bloat(
     conn: sqlite3.Connection,
-    codex_home: Path,
     state_db: Path,
     backup_root: Path,
     *,
@@ -1772,8 +1759,6 @@ def repair_thread_metadata_bloat(
                 "update threads set title=? where id=?",
                 (item.new_title, item.thread_id),
             )
-        if item.new_title and item.new_title != item.old_title:
-            append_session_index_name(codex_home, item.thread_id, item.new_title)
     report("thread_metadata_repair applied")
     report_artifact("thread_metadata_repair_manifest", manifest, details)
     write_thread_metadata_restore_script(manifest, state_db, backup_root, details=details)
@@ -2584,7 +2569,6 @@ def run(args: argparse.Namespace) -> int:
         metadata_apply = decision.apply_state and args.repair_thread_metadata_bloat
         repair_thread_metadata_bloat(
             conn,
-            codex_home,
             state_db,
             backup_root,
             apply=metadata_apply,
