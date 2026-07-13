@@ -56,10 +56,10 @@ def load_module():
     module.discover_current_runtime = lambda: fixture_inventory
     module.probe_current_processes = lambda inventory: module.ProcessProbe("clear")
     module.wait_for_process_change = lambda inventory: (_ for _ in ()).throw(
-        AssertionError("smoke tests must never enter the live wait path")
+        AssertionError("restore contract tests must never enter the live wait path")
     )
-    install_live_probe_tripwires(module, "smoke tests")
-    module.top_node_processes = lambda details=False: module.report("top_node_processes skipped_in_smoke")
+    install_live_probe_tripwires(module, "restore contract tests")
+    module.top_node_processes = lambda details=False: module.report("top_node_processes skipped_in_restore_contract_tests")
     return module
 
 
@@ -2315,10 +2315,6 @@ def assert_transaction_ownership_is_explicit(module) -> None:
     assert "conn.commit()" not in archive_segment
     assert "conn.commit()" in inspect.getsource(module.repair_thread_metadata_bloat)
     assert "conn.commit()" in inspect.getsource(module.archive_sessions)
-    normalization_segment = run_source.split("normalize_sqlite_paths(", 1)[1].split(
-        "report_sqlite_path_summary(", 1
-    )[0]
-    assert "conn.commit()" in normalization_segment
 
 
 def main() -> int:

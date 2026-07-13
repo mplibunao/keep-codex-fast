@@ -10,11 +10,13 @@ The rule is simple:
 
 > Make handoffs first. Archive, don't delete. Apply changes only when you are ready.
 
-## Three Modes
+## Modes
 
-- **Inspect:** report-only, no writes.
-- **Maintain:** normal apply; backs up, archives old sessions, rotates logs, and normalizes paths. It does not trim thread title/preview metadata.
-- **Optional repair:** only with `--apply --repair-thread-metadata-bloat`; shortens oversized SQLite display title/preview metadata after backup. The transcript stays intact.
+- **Report:** the default; reports pseudonymous contract and maintenance evidence without writes.
+- **Details:** `--details` reveals raw IDs, titles, and paths only when requested and doesn't grant mutation permission.
+- **Backup-only:** `--backup-only` creates the continuity backup without state mutation.
+- **Apply:** `--apply` creates the backup before archiving eligible old sessions or rotating eligible logs. It reports metadata bloat without repairing it unless `--repair-thread-metadata-bloat` is also set.
+- **Metadata-repair-only:** `--apply --repair-thread-metadata-bloat --metadata-repair-only` backs up and repairs only the contract-selected thread metadata, with a manifest and restore helper.
 
 ## Who This Is For
 
@@ -122,7 +124,7 @@ If you are using the skill normally, this repair does not happen automatically. 
 
 Recurring maintenance should be a reminder, not an automatic apply.
 
-Why: an automation cannot know whether you created handoffs for chats you still care about. It should inspect and remind you, but not archive, move, rotate, normalize, delete, or mutate anything by itself.
+Why: an automation cannot know whether you created handoffs for chats you still care about. It should inspect and remind you, but not archive, move, rotate, delete, or mutate anything by itself.
 
 Copy this into Codex:
 
@@ -134,9 +136,9 @@ Schedule it weekly if I use Codex heavily, or biweekly if that seems safer.
 The reminder should:
 - run the keep-codex-fast report first
 - never pass --apply or run mutating maintenance automatically
-- never archive, move, rotate, normalize, delete, or mutate local Codex state
+- never archive, move, rotate, delete, or mutate local Codex state
 - remind me to create comprehensive handoff docs and reactivation prompts for active repo chats before any manual apply
-- summarize active session size, archived session size, extended path candidates, old session candidates, log size, and top Node/dev processes
+- summarize active session size, archived session size, old session candidates, log size, and top Node/dev processes
 - report heavy Node/dev processes without killing them
 - tell me that manual apply should only happen after I confirm handoffs exist or are not needed and Codex is closed
 ```
@@ -146,10 +148,10 @@ The reminder should:
 Ask Codex:
 
 ```text
-Install the keep-codex-fast skill from https://github.com/vibeforge1111/keep-codex-fast
+Install the keep-codex-fast skill from https://github.com/mplibunao/keep-codex-fast
 ```
 
-Or clone/copy this folder into your Codex skills directory as `keep-codex-fast`.
+The canonical source is [MP's fork](https://github.com/mplibunao/keep-codex-fast). `/Users/mp/.codex/skills/keep-codex-fast` is deployment output from that fork. Deploy verified fork content there rather than editing the installed copy independently.
 
 ## Advanced: Manual Script Use
 
@@ -197,10 +199,9 @@ python scripts/keep_codex_fast.py --apply --wait-for-codex-exit
 
 The skill can safely handle:
 
-- old non-pinned active sessions; archival stops when `.codex-global-state.json` is missing or malformed. It also stops when `pinned-thread-ids` is missing or invalid, or when the pin source changes after selection
-- large `logs_2.sqlite*` files
-- Windows `\\?\C:\...` path mismatches in local SQLite text fields
-- oversized thread title and first-message preview metadata in `state_5.sqlite`, only with `--repair-thread-metadata-bloat`
+- old non-pinned active sessions; archival stops when `.codex-global-state.json` or `pinned-thread-ids` is missing, unreadable, malformed, wrong-type, or changes across the mutation boundary
+- the contract-selected log family when it exceeds the configured threshold
+- oversized thread title and contract-selected preview metadata in the authoritative state database, only with `--repair-thread-metadata-bloat`
 
 It does not permanently delete chats or logs. It moves them into archive folders and writes backup/restore artifacts before applying changes.
 

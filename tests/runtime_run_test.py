@@ -155,13 +155,13 @@ def assert_wait_refresh_order_and_version_drift(module_factory) -> None:
         backup = root / "backup-wait"
         module = module_factory()
         events = []
-        versions = [f"{index}.0.0" for index in range(1, 9)]
+        versions = [f"{index}.0.0" for index in range(1, 8)]
         install_sequences(
             module,
             [runtime(module, version=version) for version in versions],
             [
                 module.ProcessProbe("blocked"),
-                *(module.ProcessProbe("clear") for _ in range(8)),
+                *(module.ProcessProbe("clear") for _ in range(7)),
             ],
             events,
         )
@@ -197,8 +197,6 @@ def assert_wait_refresh_order_and_version_drift(module_factory) -> None:
             "discover:6.0.0",
             "probe:clear",
             "discover:7.0.0",
-            "probe:clear",
-            "discover:8.0.0",
             "probe:clear",
         ]
 
@@ -346,8 +344,8 @@ def assert_log_uncertainty_only_skips_rotation(module_factory) -> None:
         module = module_factory()
         install_sequences(
             module,
-            [runtime(module) for _ in range(6)],
-            [module.ProcessProbe("clear") for _ in range(6)],
+            [runtime(module) for _ in range(5)],
+            [module.ProcessProbe("clear") for _ in range(5)],
             [],
         )
         result, output = capture_run(module, run_fixtures.make_args(home, backup, "apply"))
@@ -367,8 +365,8 @@ def assert_log_uncertainty_only_skips_rotation(module_factory) -> None:
         module = module_factory()
         install_sequences(
             module,
-            [runtime(module) for _ in range(7)],
-            [module.ProcessProbe("clear") for _ in range(7)],
+            [runtime(module) for _ in range(6)],
+            [module.ProcessProbe("clear") for _ in range(6)],
             [],
         )
         original_backup = module.backup_metadata
@@ -428,8 +426,8 @@ def assert_all_mutating_phases_are_freshly_gated(module_factory) -> None:
         module = module_factory()
         install_sequences(
             module,
-            [runtime(module) for _ in range(7)],
-            [module.ProcessProbe("clear") for _ in range(7)],
+            [runtime(module) for _ in range(6)],
+            [module.ProcessProbe("clear") for _ in range(6)],
             [],
         )
         phases = []
@@ -444,7 +442,6 @@ def assert_all_mutating_phases_are_freshly_gated(module_factory) -> None:
         result, _output = capture_run(module, args)
         assert result == 0
         assert phases == [
-            "normalize_sqlite_paths",
             "metadata_repair",
             "old_session_archive",
             "sqlite_maintenance",
@@ -466,9 +463,9 @@ def assert_process_block_latches_after_session_archive(module_factory) -> None:
         events = []
         install_sequences(
             module,
-            [runtime(module) for _ in range(6)],
+            [runtime(module) for _ in range(5)],
             [
-                *(module.ProcessProbe("clear") for _ in range(5)),
+                *(module.ProcessProbe("clear") for _ in range(4)),
                 module.ProcessProbe("blocked"),
             ],
             events,
@@ -502,7 +499,7 @@ def assert_process_block_latches_after_session_archive(module_factory) -> None:
         assert log.read_bytes() == log_before
         assert not (home / "archived_logs").exists()
         assert sqlite_maintenance == []
-        assert len(events) == 12 and events[-1] == "probe:blocked"
+        assert len(events) == 10 and events[-1] == "probe:blocked"
 
 
 def assert_state_drift_latches_after_session_archive(module_factory) -> None:
@@ -519,8 +516,8 @@ def assert_state_drift_latches_after_session_archive(module_factory) -> None:
         events = []
         install_sequences(
             module,
-            [runtime(module) for _ in range(6)],
-            [module.ProcessProbe("clear") for _ in range(6)],
+            [runtime(module) for _ in range(5)],
+            [module.ProcessProbe("clear") for _ in range(5)],
             events,
         )
         original_archive_sessions = module.archive_sessions
@@ -547,7 +544,7 @@ def assert_state_drift_latches_after_session_archive(module_factory) -> None:
         assert worktree.is_dir()
         assert log.read_bytes() == log_before
         assert not (home / "archived_logs").exists()
-        assert len(events) == 12 and events[-1] == "probe:clear"
+        assert len(events) == 10 and events[-1] == "probe:clear"
 
 
 def assert_phase_gate_interrupt_returns_130(module_factory) -> None:
@@ -560,18 +557,18 @@ def assert_phase_gate_interrupt_returns_130(module_factory) -> None:
         module.discover_current_runtime = lambda: inventory
         probe_calls = 0
 
-        def interrupt_normalize(_inventory):
+        def interrupt_metadata_repair(_inventory):
             nonlocal probe_calls
             probe_calls += 1
             if probe_calls == 3:
                 raise KeyboardInterrupt
             return module.ProcessProbe("clear")
 
-        module.probe_current_processes = interrupt_normalize
+        module.probe_current_processes = interrupt_metadata_repair
         before = run_fixtures.snapshot_tree(home)
         result, output = capture_run(module, run_fixtures.make_args(home, backup, "apply"))
         assert result == 130
-        assert "interrupted_before_normalize_sqlite_paths" in output
+        assert "interrupted_before_metadata_repair" in output
         assert probe_calls == 3
         assert run_fixtures.snapshot_tree(home) == before
         assert (backup / state.name).is_file()

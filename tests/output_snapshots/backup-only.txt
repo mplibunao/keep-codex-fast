@@ -15,7 +15,6 @@ backed_up history.jsonl
 requested_mode backup-only
 effective_mode backup-only
 mode_safety backup_only=true archives=false state_writes=false
-extended_paths 0
 thread_active_rows 1
 thread_title_chars 14
 thread_preview_source preview

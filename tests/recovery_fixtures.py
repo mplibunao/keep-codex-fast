@@ -11,6 +11,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
+OPAQUE_CWD_CANARY = r"\\?\C:\DefinitelyMissingKeepCodexFast"
+
+
 @dataclass
 class GeneratedRestoreFixture:
     state_db: Path
@@ -86,7 +89,7 @@ def make_fake_home(root: Path) -> dict[str, Path]:
 
     (codex_home / ".codex-global-state.json").write_text('{"pinned-thread-ids":[]}', encoding="utf-8")
     (codex_home / "config.toml").write_text(
-        '[projects."C:\\\\DefinitelyMissingKeepCodexFast"]\ntrust_level = "trusted"\n',
+        '[projects."/fixture/project"]\ntrust_level = "trusted"\n',
         encoding="utf-8",
     )
 
@@ -114,7 +117,7 @@ def make_fake_home(root: Path) -> dict[str, Path]:
             long_preview,
             long_preview,
             str(rollout),
-            r"\\?\C:\DefinitelyMissingKeepCodexFast",
+            OPAQUE_CWD_CANARY,
             int(old_time),
             None,
             0,

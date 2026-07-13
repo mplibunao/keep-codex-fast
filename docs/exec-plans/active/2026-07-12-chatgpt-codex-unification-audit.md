@@ -426,7 +426,7 @@ Success requires agreement on installation/version facts, blocking of discovered
 
 ## Open questions
 
-No user decisions or evidence gates remain open. Code changes must apply each July 12 disposition as one unit. Controlled fixtures must prove the **Pin protection** rule.
+No user decisions or evidence gates remain open. The July 12 dispositions and controlled **Pin protection** fixtures are implemented. Documentation, CI, and deployment parity remain before the modernization closes.
 
 ## References
 

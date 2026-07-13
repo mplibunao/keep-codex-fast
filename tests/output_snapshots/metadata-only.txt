@@ -28,7 +28,6 @@ process_probe clear
 requested_mode apply
 effective_mode apply
 mode_safety backup_first=true archive_only=true permanent_delete=false
-extended_paths 0
 thread_active_rows 1
 thread_title_chars 14
 thread_preview_source preview

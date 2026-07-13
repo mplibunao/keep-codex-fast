@@ -573,7 +573,6 @@ def install_unsupported_tripwires(module) -> dict[str, list[bool]]:
         raise AssertionError("unsupported contracts must not reach state or backup mutation")
 
     module.backup_metadata = forbidden
-    module.normalize_sqlite_paths = forbidden
     module.report_thread_metadata_bloat = forbidden
     module.repair_thread_metadata_bloat = forbidden
     module.active_session_candidates = forbidden

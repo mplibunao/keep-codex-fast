@@ -70,6 +70,24 @@ jobs:
       - name: Fake Codex-home smoke test
         run: python tests/smoke_test.py
 
+      - name: Contract discovery test
+        run: python tests/contract_test.py
+
+      - name: Contract run test
+        run: python tests/contract_run_test.py
+
+      - name: Runtime discovery test
+        run: python tests/runtime_discovery_test.py
+
+      - name: Runtime run test
+        run: python tests/runtime_run_test.py
+
+      - name: Log contract test
+        run: python tests/log_contract_test.py
+
+      - name: Restore contract test
+        run: python tests/restore_contract_test.py
+
       - name: Safety scan
         run: |
           python - <<'PY'

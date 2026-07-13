@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Backup-first Codex local-state maintenance.
 
-Default mode is a read-only, privacy-safe report. Use --apply to archive/move/normalize.
+Default mode is a read-only, privacy-safe report. Use --apply for backup-first session archival and log rotation.
 """
 
 from __future__ import annotations
@@ -650,10 +650,7 @@ def codex_home_from_args(value: str | None) -> Path:
 
 
 def documents_backup_root() -> Path:
-    docs = Path.home() / "Documents" / "Codex" / "codex-backups"
-    if docs.parent.exists() or platform.system() == "Windows":
-        return docs
-    return Path.home() / ".codex" / "backups"
+    return Path.home() / "Documents" / "Codex" / "codex-backups"
 
 
 def size_bytes(path: Path) -> int:
@@ -938,14 +935,6 @@ def pin_source_block_reason(
     if current.ordered_thread_ids != selected.ordered_thread_ids:
         return "pin_source_changed"
     return None
-
-
-def normalize_extended_path(value: str) -> str:
-    if value.startswith("\\\\?\\UNC\\"):
-        return "\\\\" + value[8:]
-    if value.startswith("\\\\?\\"):
-        return value[4:]
-    return value
 
 
 def table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
@@ -2440,40 +2429,6 @@ finally:
     report_artifact("thread_metadata_restore_script", restore, details)
 
 
-def normalize_sqlite_paths(conn: sqlite3.Connection, apply: bool) -> int:
-    cur = conn.cursor()
-    total = 0
-    tables = [
-        row[0]
-        for row in cur.execute(
-            "select name from sqlite_master where type='table' and name not like 'sqlite_%'"
-        )
-    ]
-    for table in tables:
-        cols = cur.execute(f'pragma table_info("{table}")').fetchall()
-        text_cols = [col[1] for col in cols if "TEXT" in (col[2] or "").upper() or col[2] == ""]
-        for col in text_cols:
-            rows = cur.execute(
-                f'select rowid, "{col}" from "{table}" where "{col}" like ?',
-                ("\\\\?\\%",),
-            ).fetchall()
-            changed = 0
-            for rowid, value in rows:
-                if isinstance(value, str) and value.startswith("\\\\?\\"):
-                    changed += 1
-                    if apply:
-                        cur.execute(
-                            f'update "{table}" set "{col}"=? where rowid=?',
-                            (normalize_extended_path(value), rowid),
-                        )
-            if changed:
-                report(f"extended_paths {table}.{col} {changed}")
-                total += changed
-    if total == 0:
-        report("extended_paths 0")
-    return total
-
-
 def active_session_candidates(
     conn: sqlite3.Connection,
     pinned_thread_ids: frozenset[str],
@@ -3650,23 +3605,6 @@ def run(args: argparse.Namespace) -> int:
             readonly=not decision.apply_state,
         )
         conn.execute("pragma busy_timeout=10000")
-        if decision.apply_maintenance:
-            phase_refresh = refresh_phase_authority(
-                "normalize_sqlite_paths",
-                decision,
-                codex_home,
-                authority_contract,
-                authority_inventory,
-                details=args.details,
-            )
-            if phase_refresh is None:
-                conn.close()
-                return 130
-            decision, observed_contract = phase_refresh
-        normalize_apply = decision.apply_maintenance
-        normalize_sqlite_paths(conn, normalize_apply)
-        if normalize_apply:
-            conn.commit()
 
         mutation_columns = state_mutation_columns(observed_contract)
         report_thread_metadata_bloat(
@@ -3842,7 +3780,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         action="store_true",
         help=(
             "With --apply --repair-thread-metadata-bloat, repair only thread title/preview metadata. "
-            "Skip session archives, log rotation, and path normalization."
+            "Skip session archival and log rotation."
         ),
     )
     args = parser.parse_args(argv)

@@ -1,6 +1,6 @@
 ---
 name: "keep-codex-fast"
-description: "Use when Codex feels slow or bloated, when local sessions or logs have grown over time, or when a user wants safe maintenance for Codex Desktop/CLI state. Provides a read-only report by default, backs up before applying changes, archives instead of deleting, normalizes Windows extended paths, and rotates large logs."
+description: "Use when ChatGPT/Codex feels slow or bloated, when local sessions or logs have grown over time, or when a user wants safe maintenance for ChatGPT/Codex Desktop and CLI state. Provides privacy-safe reporting by default and backup-first archival or log rotation only on request."
 metadata:
   short-description: "Safe Codex local-state maintenance"
 ---
@@ -18,23 +18,27 @@ Primary principle: preserve continuity before applying changes. For active repo 
 - Back up before applying changes. Use `--backup-only` when the user wants backups without moving or changing local state.
 - Archive or move files instead of deleting them. Do not permanently delete user chats, logs, memories, skills, plugins, or automations.
 - Write manifests and restore scripts when sessions are moved.
-- If Codex is running, default to report-only. Apply changes only after Codex is closed or when the user explicitly accepts waiting for Codex to exit.
+- Discover the supported state and log contracts before backup, then revalidate authority before mutation phases. Missing, ambiguous, or incompatible state authority keeps the run report-only. Uncertain log authority disables only log rotation; later authority drift latches mutation off.
+- If a discovered ChatGPT/Codex writer is running, or the process probe is uncertain, default to report-only. Apply changes only after the app is closed or when the user explicitly accepts waiting for it to exit.
+- Reject non-empty backup destinations and destinations inside Codex home. A backup failure stops the run before mutation.
+- Treat `.codex-global-state.json` and its top-level `pinned-thread-ids` list as the pin authority. Missing, unreadable, malformed, wrong-type, or changed pin evidence blocks session archival; a change during archival stops the batch.
+- After backup, contract, runtime, or process drift, a batch-stopping pin change, or a mutation-boundary failure latches later mutation off for the rest of the run. The latch never re-enables mutation.
 - Never modify or copy credential files unless the user explicitly asks for that. Back up only the contract-selected state database; `.codex-global-state.json`, `config.toml`, `history.jsonl`, and `session_index.jsonl`; and user-authored `memories`, `skills`, `rules`, `plugins`, and `automations` directories.
 - Treat backup folders as private local artifacts because they can contain Codex metadata. Do not ask users to publish or share backups unless they have reviewed them first.
 - Do not print raw thread IDs, chat titles, local paths, or process paths unless the user asks for details or runs `--details`.
-- Before applying changes, tell the user to create handoff docs for active repo chats they may continue.
-- Before archiving any active repo chat the user may want to continue, recommend creating a comprehensive handoff doc plus a reactivation prompt.
-- Do not archive old-but-important active repo chats until the user either confirms a handoff exists or confirms they do not need one.
+- Before archiving any active repo chat the user may want to continue, recommend a comprehensive handoff document and reactivation prompt, and require confirmation that the handoff exists or is unnecessary.
 
 ## Mental Model
 
-The supported workflows are:
+The supported modes are:
 
-- Inspect: report-only, no writes.
-- Maintain: normal `--apply`; backs up, archives old sessions, rotates logs, and normalizes paths. It does not trim thread title/preview metadata.
-- Optional repair: `--apply --repair-thread-metadata-bloat`; shortens oversized SQLite display title/preview metadata after backup. The rollout transcript stays intact.
-- Isolated metadata repair: `python scripts/keep_codex_fast.py --apply --repair-thread-metadata-bloat --metadata-repair-only`; repairs oversized thread titles and the schema-selected preview column after the normal backup, then writes the metadata repair manifest and restore script. It does not archive sessions, normalize paths, or rotate logs.
-- Desktop routing triage: when new Desktop chats stay on thinking, classify the log pattern before applying maintenance. Live routing failures aren't cleanup targets.
+- Report: the default; reports contract, runtime, process, session, metadata, log, and size evidence without writes.
+- Details: `--details` adds raw IDs, titles, and paths to the requested mode's output. It doesn't grant mutation permission.
+- Backup-only: `--backup-only` creates the continuity backup without state mutation.
+- Apply: `--apply` creates the backup before archiving eligible old sessions or rotating eligible logs. Normal apply reports metadata-bloat candidates without repairing them; `--repair-thread-metadata-bloat` explicitly adds that repair.
+- Metadata-repair-only: `--apply --repair-thread-metadata-bloat --metadata-repair-only` backs up and repairs only oversized thread titles and the contract-selected preview column, then writes the repair manifest and restore helper. It doesn't archive sessions or rotate logs.
+
+When new ChatGPT/Codex Desktop chats stay on thinking, classify the routing log pattern before applying maintenance. Live routing failures aren't cleanup targets.
 
 ## Default Workflow
 
@@ -51,7 +55,6 @@ python scripts/keep_codex_fast.py
    - largest active sessions
    - thread metadata bloat: active title/preview character totals, the SQLite preview source column, and length/limit counts
    - log size
-   - bad Windows `\\?\` path counts
    - top Node/dev processes
 4. Before applying changes, recommend that the user create handoffs for all active repo chats they may continue. Explain that handoffs let them archive heavy chats and resume from docs in fresh threads.
 5. Identify large/old active repo chats that may still matter. For each one the user wants to continue, create or update:
@@ -74,16 +77,15 @@ python scripts/keep_codex_fast.py
    - biweekly for lighter use
    - no reminder if they prefer manual maintenance
 
-If the user wants automation and the Codex app automation tool is available, create only a recurring report/reminder automation. Do not recommend recurring mutating maintenance, because automation cannot know whether the user created handoffs. The prompt must say not to pass `--apply`, not to archive/move/rotate/normalize/delete/mutate local state, and to remind the user that manual apply should happen only after handoffs are confirmed and Codex is closed.
+If the user wants automation and the Codex app automation tool is available, create only a recurring report/reminder automation. Do not recommend recurring mutating maintenance, because automation cannot know whether the user created handoffs. The prompt must say not to pass `--apply`, not to archive, move, rotate, delete, or mutate local state, and to remind the user that manual apply should happen only after handoffs are confirmed and ChatGPT/Codex is closed.
 
 ## What Apply Does
 
-- Backs up important metadata to `~/Documents/Codex/codex-backups/keep-codex-fast-*`.
-- Archives old non-pinned sessions to `~/.codex/archived_sessions/`. Session archival stops when `.codex-global-state.json` is missing or malformed. It also stops when `pinned-thread-ids` is missing or invalid, or when the pin source changes after selection.
-- Normalizes Windows extended paths like `\\?\C:\...` inside local SQLite text fields.
-- Rotates `logs_2.sqlite*` into `~/.codex/archived_logs/` only when above the threshold.
+- Backs up the continuity inventory to `~/Documents/Codex/codex-backups/keep-codex-fast-*` after validating the state contract and destination.
+- Archives eligible old non-pinned sessions to `~/.codex/archived_sessions/` with a durable manifest and contract-bound restore helper. Pin uncertainty blocks archival, and pin changes stop the batch.
+- Rotates the contract-selected log family into `~/.codex/archived_logs/` only when above the threshold.
 - Reports heavy Node processes without killing them.
-- Reports pathological active thread titles and preview metadata. It prefers `threads.preview` when present and falls back to `threads.first_user_message` on older schemas. It only repairs metadata when the user explicitly opts in with `--repair-thread-metadata-bloat`.
+- Reports pathological active thread titles and preview metadata through the affinity-qualified preview capability declared by the supported contract. It only repairs metadata when the user explicitly opts in with `--repair-thread-metadata-bloat`.
 
 Report mode does none of those mutations. It only prints counts and pseudonymous candidates. Use `--details` when raw IDs, titles, or paths are needed for diagnosis.
 
@@ -99,7 +101,7 @@ Report mode does none of those mutations. It only prints counts and pseudonymous
 
 ## Thread Metadata Bloat
 
-Codex Desktop can become slow when `threads.title` or the schema-selected preview column stores a full prompt/history-sized value instead of a display title or preview. This affects the thread list/navigation path before the UI renders anything.
+ChatGPT/Codex Desktop can become slow when `threads.title` or the schema-selected preview column stores a full prompt/history-sized value instead of a display title or preview. This affects the thread list/navigation path before the UI renders anything.
 
 The script reports active thread count, total title/preview characters, maximum title/preview length, active titles over the configured title limit, and active previews over the configured preview limit and over 10k characters.
 
@@ -115,21 +117,21 @@ The targeted repair manifest stores the old full title/preview values so the cha
 
 This is a local maintenance workaround for metadata bloat. It does not solve app renderer hydration of very large rollout histories; that needs upstream staged/paged thread loading.
 
-## Desktop Routing Failures
+## ChatGPT/Codex Desktop Routing Failures
 
-When fresh Codex Desktop chats stay on thinking, inspect recent Desktop logs before applying cleanup. If the logs show this sequence, treat it as a live Desktop/app-server routing failure:
+When fresh ChatGPT/Codex Desktop chats stay on thinking, inspect recent Desktop logs before applying cleanup. If the logs show this sequence, treat it as a live Desktop/app-server routing failure:
 
 - `thread/start` succeeds and `Conversation created` logs one conversation ID.
 - `turn/start` succeeds for that same visible conversation ID.
 - `IAB_LIFECYCLE reassigned browser use route` moves from the visible conversation to a `client-new-thread:*` route.
-- `Received turn/started for unknown conversation` appears for different conversation IDs that don't exist in `state_5.sqlite`.
+- `Received turn/started for unknown conversation` appears for different conversation IDs that don't exist in the contract-selected thread store.
 - The visible row has a normal working directory (`cwd`), while the unknown IDs are absent from `threads`.
 
-For this pattern, don't archive active chats or repair title/preview metadata. Verify `PRAGMA integrity_check` and check for archive-flag mismatches. If those checks are clean, restore any ineffective config/profile experiments and report the issue as an upstream Desktop routing regression with the exact log evidence.
+For this pattern, don't archive active chats or repair title/preview metadata. Verify `PRAGMA integrity_check` against the contract-selected state database and check for archive-flag mismatches. If those checks are clean, restore any ineffective profile experiments and report the issue as an upstream ChatGPT/Codex Desktop routing regression with the exact log evidence.
 
 Before deeper isolation, compare the global `codex --version` against the Codex CLI version embedded in the current ChatGPT/Codex Desktop app. If the global CLI is behind the Desktop build, update `@openai/codex` first and retest Desktop. A stale global CLI can reproduce the same unknown-conversation routing pattern even when the local SQLite state and Desktop profile are healthy.
 
-Useful reversible isolation checks are: restart Desktop, reboot, reset Electron app-support state by moving it to a timestamped backup, and test with a minimal `~/.codex/config.toml`. If the unknown-conversation pattern survives those checks, local maintenance is no longer the right layer.
+Useful reversible isolation checks are: restart ChatGPT/Codex Desktop, reboot, and reset Electron app-support state by moving it to a timestamped backup. If the unknown-conversation pattern survives those checks, local maintenance is no longer the right layer.
 
 ## Handoff Doc + Reactivation Prompt
 
@@ -190,9 +192,9 @@ Schedule it weekly if I use Codex heavily, or biweekly if that seems safer.
 The reminder should:
 - run the keep-codex-fast report first
 - never pass --apply or run mutating maintenance automatically
-- never archive, move, rotate, normalize, delete, or mutate local Codex state
+- never archive, move, rotate, delete, or mutate local Codex state
 - remind me to create comprehensive handoff docs and reactivation prompts for active repo chats before any manual apply
-- summarize active session size, archived session size, extended path candidates, old session candidates, log size, and top Node/dev processes
+- summarize active session size, archived session size, old session candidates, log size, and top Node/dev processes
 - report heavy Node/dev processes without killing them
 - tell me that manual apply should only happen after I confirm handoffs exist or are not needed and Codex is closed
 ```

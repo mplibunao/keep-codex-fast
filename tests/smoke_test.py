@@ -22,6 +22,7 @@ if str(TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(TESTS_DIR))
 from tree_snapshot import iter_tree_entries  # noqa: E402
 from recovery_fixtures import (  # noqa: E402
+    OPAQUE_CWD_CANARY,
     create_official_log_store,
     create_sqlx_migration_table,
     make_fake_home,
@@ -55,6 +56,19 @@ def load_module():
     install_live_probe_tripwires(module, "smoke tests")
     module.top_node_processes = lambda details=False: module.report("top_node_processes skipped_in_smoke")
     return module
+
+
+def assert_cli_help_omits_deleted_normalization_wording(module) -> None:
+    output = io.StringIO()
+    with contextlib.redirect_stdout(output):
+        try:
+            module.parse_args(["--help"])
+        except SystemExit as exc:
+            assert exc.code == 0
+        else:
+            raise AssertionError("--help must exit successfully")
+
+    assert "normaliz" not in output.getvalue().lower()
 
 
 def snapshot_tree(root: Path) -> dict[str, tuple[int, int, int, bytes, tuple[str, ...]]]:
@@ -445,6 +459,44 @@ def assert_backup_destination_inside_home_is_rejected(module) -> None:
         assert snapshot_tree(paths["codex_home"]) == live_before
 
 
+def assert_default_backup_root_is_external(module) -> None:
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        original_home = os.environ.get("HOME")
+        original_now_stamp = module.now_stamp
+        try:
+            for index, mode in enumerate(("backup-only", "apply"), start=1):
+                user_home = root / mode
+                paths = make_fake_home(user_home)
+                os.environ["HOME"] = str(user_home)
+                stamp = f"20260713-12000{index}"
+                module.now_stamp = lambda stamp=stamp: stamp
+                documents_root = user_home / "Documents" / "Codex"
+                assert not documents_root.exists()
+
+                args = module.parse_args([f"--{mode}"])
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    assert module.run(args) == 0
+
+                backup = documents_root / "codex-backups" / f"keep-codex-fast-{stamp}"
+                assert backup.is_dir()
+                assert (backup / paths["state_db"].name).is_file()
+                assert not backup.is_relative_to(paths["codex_home"])
+                assert not (paths["codex_home"] / "backups").exists()
+                assert "backup_blocked" not in output.getvalue()
+                if mode == "backup-only":
+                    assert paths["rollout"].is_file()
+                else:
+                    assert not paths["rollout"].exists()
+        finally:
+            module.now_stamp = original_now_stamp
+            if original_home is None:
+                os.environ.pop("HOME", None)
+            else:
+                os.environ["HOME"] = original_home
+
+
 def assert_session_alias_detection(module) -> None:
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
@@ -505,7 +557,7 @@ def assert_apply_mode(module) -> None:
         assert archived == 1
         assert archived_at is not None
         assert "archived_sessions" in rollout_path
-        assert cwd == r"C:\DefinitelyMissingKeepCodexFast"
+        assert cwd.encode("utf-8") == OPAQUE_CWD_CANARY.encode("utf-8")
         assert len(title) <= 120
         assert len(first_user_message) > 240
         assert len(preview) <= 240
@@ -1047,6 +1099,7 @@ def assert_archive_marker_matrix_consumers(module) -> None:
 
 def main() -> int:
     module = load_module()
+    assert_cli_help_omits_deleted_normalization_wording(module)
     assert_active_unarchived_expr_matrix(module)
     assert_archive_marker_matrix_consumers(module)
     assert_report_mode(module)
@@ -1054,6 +1107,7 @@ def main() -> int:
     assert_exact_backup_inventory(module)
     assert_nonempty_backup_destination_is_rejected(module)
     assert_backup_destination_inside_home_is_rejected(module)
+    assert_default_backup_root_is_external(module)
     assert_session_alias_detection(module)
     assert_normal_apply_does_not_repair_thread_metadata(module)
     assert_metadata_repair_only_mode(module)

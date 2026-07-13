@@ -13,7 +13,6 @@ requested_mode apply
 effective_mode report
 mode_safety read_only=true privacy=pseudonymous
 mutation_blocked reason=process_probe_failed
-extended_paths 0
 thread_active_rows 1
 thread_title_chars 14
 thread_preview_source preview

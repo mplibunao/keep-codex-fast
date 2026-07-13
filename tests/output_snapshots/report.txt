@@ -12,7 +12,6 @@ process_probe clear
 requested_mode report
 effective_mode report
 mode_safety read_only=true privacy=pseudonymous
-extended_paths 0
 thread_active_rows 1
 thread_title_chars 14
 thread_preview_source preview

@@ -28,20 +28,6 @@ process_probe clear
 requested_mode apply
 effective_mode apply
 mode_safety backup_first=true archive_only=true permanent_delete=false
-pre_normalize_sqlite_paths_refresh
-store_contract status=supported reason=single-compatible-top-level-state
-store_contract_candidate_counts total=2 top_level=2 legacy=0
-store_contract_candidate_status_counts compatible=2 lower_version=0 failed_migration=0 missing_field=0 rollout_inconsistent=0 corrupt=0 unknown=0
-store_contract_selected candidate_002 migration=40 capabilities=threads,archive:archived,preview:preview,rollout-contained
-store_contract_candidate candidate_001 scope=top-level role=log status=compatible migration=2 companions=0 capabilities=logs,official-log-v2 missing_fields=none issues=none
-store_contract_candidate candidate_002 scope=top-level role=state status=compatible migration=40 companions=0 capabilities=threads,archive:archived,preview:preview,rollout-contained missing_fields=none issues=none
-log_store_contract status=supported reason=single-compatible-top-level-log
-log_store_contract_selected candidate_001 migration=2 companions=0
-runtime_contract writer_identity=complete bundles=1 clis=0
-runtime_bundle bundle_001 accepted=true identity_complete=true version=26.7.12 issue=none
-pre_normalize_sqlite_paths_process_gate
-process_probe clear
-extended_paths 0
 thread_active_rows 1
 thread_title_chars 14
 thread_preview_source preview
