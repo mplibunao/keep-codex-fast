@@ -5,7 +5,7 @@ Progress report for orchestrate-loop execution of [the modernization plan](2026-
 Branch:
 
 - `feature/chatgpt-codex-maintenance-modernization`, created from `archive-malformed-local-tasks`
-- Last updated: `2026-07-13T09:13:07Z`
+- Last updated: `2026-07-13T09:42:07Z`
 
 ## Autonomy boundaries
 
@@ -33,7 +33,7 @@ Branch:
 | WI-02 | Contract and unified runtime discovery | COMPLETE | PASSED (`review-wi-02-4AFE15`) | PASSED (`wi-02-refactor-gate-524921`) | `fe39451` |
 | WI-03 | Feature migration and evidence gates | COMPLETE | PASSED (`review-wi-03a-797586`, `review-wi-03b-deletion-41C6D9`, `refactor-wi-03b-919F5D`, `review-wi-03d-B04A50`, `untitled-chat-1F9D9E`, `untitled-chat-47FF64`, `untitled-chat-4D061D`) | PASSED (`untitled-chat-4F4DBC`/`refactor-wi-03a-docs-A9C7CE`, `refactor-wi-03b-2CDF25`, `untitled-chat-B7986F`, `untitled-chat-1766B5`, `untitled-chat-BF8A69`, `untitled-chat-62B901`, `untitled-chat-6609CD`) | `e0027ef`, `ae68033`, `24d7cef`, `a30a832`, `955be81`, `7d87622`, `11b4282` |
 | WI-04 | Recovery and verification harness | COMPLETE | PASSED (`untitled-chat-241B5B`, `untitled-chat-025395`, `untitled-chat-F839C8`) | PASSED (`untitled-chat-268A7B`, `untitled-chat-7FEBEA`, `untitled-chat-84A181`) | `227f24e`, `85acfd0`, `5f09be8` |
-| WI-05 | Documentation, CI, and deployment parity | PENDING | PENDING | PENDING | |
+| WI-05 | Documentation, CI, and deployment parity | IN PROGRESS | PENDING | PENDING | |
 
 ## WI-01: Canonical baseline reconciliation
 
@@ -102,13 +102,13 @@ Branch:
 - **Done when:** Documentation matches retained behavior; CI runs every test entry point; prose and project checks pass; deployment comes only from the fork; hashes and report-only output match.
 - **Key files:** `SKILL.md`, `README.md`, CI workflow if needed, plan and ledger, deployed skill output.
 - **Dependencies:** WI-04.
-- **Implementation:** Pending.
-- **Verification:** Pending.
-- **Review gate:** Pending.
-- **Refactor gate:** Pending.
-- **Commits:** Pending.
+- **Implementation:** WI-05A aligned documentation and CI with the unified contract. CI now executes all seven focused test suites plus the existing syntax, skill-structure, and safety checks. `SKILL.md` documents the five modes, the contract/process/pin/backup safety gates with state-authority uncertainty keeping the run report-only while log-authority uncertainty disables only rotation, and current routing triage; `README.md` installs from the fork at https://github.com/mplibunao/keep-codex-fast and frames the installed directory as deployment output. The review surfaced two missed product obligations, fixed in this unit: the residual Windows path-normalization phase was removed atomically (helper, phase, tests, tripwires, and goldens regenerated through the harness) with a `\?\` byte-identity canary added, and the default backup root now always resolves to `~/Documents/Codex/codex-backups` outside Codex home with a temporary-HOME regression proving default backup-only and apply succeed.
+- **Verification:** WI-05A passed all seven entry points, the 11-module no-bytecode compile, local execution of the CI check bodies (including skill-structure validation and safety scan), zero-reference searches for every deleted feature across code, tests, docs, goldens, and `--help` output (with a regression assertion), two-run byte-identical regenerated goldens, Vale triage on the changed prose, `git diff --check`, and the 16-file scope check.
+- **Review gate:** WI-05A review ran in RepoPrompt oracle chat `untitled-chat-95C868` and PASSED after five passes; the loop caught two P0 product defects (the undisclosed residual normalization mutation and the default backup destination aborting inside Codex home), stale normalization help text, and an overstated state/log authority safety rule. The overall WI-05 review gate stays open for the deployment unit.
+- **Refactor gate:** WI-05A refactor analysis ran in separate RepoPrompt oracle chat `untitled-chat-059F0D`; no material opportunities were found (explicit CI steps and sequence counts were deliberately kept), and three cosmetic fixes were applied. The overall WI-05 refactor gate stays open for the deployment unit.
+- **Commits:** `1965accd14941652a92bfc5c56138c597e0f848a`: `feat: align docs and CI with unified contract` (WI-05A).
 - **Issues and action items:** None recorded.
 
 ## Current position
 
-WI-04 is complete: recovery, fault, privacy, and mode boundaries are proven. WI-05, documentation, CI, and deployment parity, is the final work item, and it must add `python tests/restore_contract_test.py` to CI.
+WI-05A has landed. WI-05B, deployment from the fork and fork/installed parity, is the final unit and requires operator confirmation before the installed copy is replaced.
