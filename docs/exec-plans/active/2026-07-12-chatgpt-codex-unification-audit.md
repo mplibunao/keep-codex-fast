@@ -376,6 +376,8 @@ All unlisted safety invariants retain current behavior. Credentials stay exclude
 - a report-only run from each location produces the same sanitized output;
 - private snapshots, backups, and temporary verification artifacts are absent from Git and deployment.
 
+**Outcome:** Completed on 2026-07-14. Canonical-source deployment, installed-path parity, sanitized report parity, and private-artifact checks passed. See [WI-05 in the progress ledger](chatgpt-codex-unification-progress-ledger.md#wi-05-documentation-ci-and-deployment-parity) for implementation and verification evidence.
+
 **Key files:** fork deployable files and /Users/mp/.codex/skills/keep-codex-fast as deployment output.
 
 **Dependencies:** Work items 1 through 8.
@@ -426,7 +428,7 @@ Success requires agreement on installation/version facts, blocking of discovered
 
 ## Open questions
 
-No user decisions or evidence gates remain open. The July 12 dispositions and controlled **Pin protection** fixtures are implemented. Documentation, CI, and deployment parity remain before the modernization closes.
+No user decisions or evidence gates remain open. The July 12 dispositions and controlled **Pin protection** fixtures are implemented. Documentation, CI, deployment, and parity verification are complete. Lifecycle status is recorded in the [WI-05 progress ledger](chatgpt-codex-unification-progress-ledger.md#wi-05-documentation-ci-and-deployment-parity).
 
 ## References
 
